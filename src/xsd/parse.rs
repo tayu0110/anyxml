@@ -74,13 +74,15 @@ thread_local! {
 
 #[derive(Default)]
 pub struct Schema {
-    merged_uris: HashSet<Arc<URIStr>>,
     pub(super) type_defs: HashMap<(Option<Arc<str>>, Arc<str>), TypeDefinition>,
     pub(super) att_decls: HashMap<(Option<Arc<str>>, Arc<str>), AttributeDeclaration>,
     pub(super) elem_decls: HashMap<(Option<Arc<str>>, Arc<str>), ElementDeclaration>,
     pub(super) attgroups: HashMap<(Option<Arc<str>>, Arc<str>), AttributeGroupDefinition>,
     pub(super) modelgroups: HashMap<(Option<Arc<str>>, Arc<str>), ModelGroupDefinition>,
     pub(super) notations: HashMap<(Option<Arc<str>>, Arc<str>), Notation>,
+
+    merged_uris: HashSet<Arc<URIStr>>,
+    substitution_tree: HashMap<(Option<Arc<str>>, Arc<str>), Vec<(Option<Arc<str>>, Arc<str>)>>,
 }
 
 impl Schema {
@@ -3944,7 +3946,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                     }
                     ContentType::Empty => {
                         // clause 5.4.2 Note
-                        todo!("check all particles are pointless")
+                        pt.is_empty(&self.schema)
                     }
                     _ => {
                         // It's unclear how to handle cases where the type is simple,
@@ -4754,9 +4756,11 @@ impl<H: SAXHandler> XSDParseHandler<H> {
         }
         ret.clone()?;
 
-        // [e-props-correct] clause 4, 6
+        // [e-props-correct] clause 4
         // [cos-equiv-class]
         // [cos-equiv-derived-ok-rec]
+        //
+        // [e-props-correct] clause 4 is already verified at `build_substitution_tree`.
         let mut decls = std::mem::take(&mut self.schema.elem_decls);
         let mut stack = vec![];
         // A set of derivation methods for the type up to the
@@ -4867,25 +4871,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                         }
                     }
                     self.schema.elem_decls.insert(key, decl);
-                } else if stack.iter().any(|prev| prev.0 == subst) {
-                    // [e-props-correct] clause 6 (circular substitution group)
-                    let msg = format!(
-                        "A circular substitution group is found at '{}'.",
-                        decl.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::EPropsCorrect),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::EPropsCorrect));
-                    stack.clear();
-                    break;
                 } else {
                     // missing subcomponent
                     let msg = format!(
@@ -4977,6 +4962,66 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                 self.check_cos_ct_derived_ok(d, pt, decl.substitution_group_exclusions)
             }
         }
+    }
+
+    fn build_substitution_tree(&mut self) -> Result<(), XMLError> {
+        for (key, decl) in &self.schema.elem_decls {
+            if let Some(subst) = decl.substitution_group_affiliation.as_ref() {
+                self.schema
+                    .substitution_tree
+                    .entry(subst.clone())
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
+
+        // check circular substitution group
+        let mut seen = HashSet::new();
+        let mut memo = vec![];
+        let mut ret = Ok(());
+        for key in self.schema.substitution_tree.keys() {
+            memo.push((key.clone(), 0));
+            'b: while let Some((key, mut index)) = memo.pop() {
+                if let Some(next) = self.schema.substitution_tree.get(&key) {
+                    while index < next.len() {
+                        let nkey = next[index].clone();
+                        index += 1;
+                        if seen.contains(&nkey) {
+                            continue;
+                        }
+                        if memo.iter().any(|m| m.0 == nkey) {
+                            // [e-props-correct] clause 6
+                            let decl = self.schema.elem_decls.get(&nkey).unwrap();
+                            let msg = format!(
+                                "A circular substitution group is found at the element declaration '{}'",
+                                decl.display_name()
+                            );
+                            self.holder.error(SAXParseError {
+                                error: XMLError::XSDError(XSDError::EPropsCorrect),
+                                level: XMLErrorLevel::Error,
+                                domain: XMLErrorDomain::XSDParser,
+                                line: self.locator.line(),
+                                column: self.locator.column(),
+                                system_id: self.locator.system_id(),
+                                public_id: self.locator.public_id(),
+                                message: Cow::Owned(msg),
+                            });
+                            ret = Err(XMLError::XSDError(XSDError::EPropsCorrect));
+                            seen.extend(memo.drain(..).map(|m| m.0));
+                        } else {
+                            memo.push((key, index));
+                            memo.push((nkey, 0));
+                            continue 'b;
+                        }
+                    }
+
+                    if index == next.len() {
+                        seen.insert(key);
+                    }
+                }
+            }
+        }
+        ret
     }
 }
 
@@ -6653,7 +6698,8 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
             // subsequent checks are skipped because a component may be missing.
             // Reference: Part 1 Appendix E Schema Components Diagram (non-normative)
             self.holder.last_error = self
-                .check_all_simple_type_derivation()
+                .build_substitution_tree()
+                .and_then(|_| self.check_all_simple_type_derivation())
                 .and_then(|_| self.check_all_attdecl())
                 .and_then(|_| self.check_all_attgroup())
                 .and_then(|_| self.check_all_complex_type_derivation())
@@ -7663,7 +7709,6 @@ impl Particle {
             .filter(|mg| !mg.particles.is_empty())
             .is_some_and(|mg| mg.particles[0].is_identical_to(base, schema))
     }
-
     fn is_identical_to(&self, other: &Particle, schema: &Schema) -> bool {
         if self.min_occurs != other.min_occurs || self.max_occurs != other.max_occurs {
             return false;
@@ -7692,6 +7737,632 @@ impl Particle {
                 .iter()
                 .zip(&omg.particles)
                 .all(|(pt, opt)| pt.is_identical_to(opt, schema))
+    }
+
+    /// # Reference
+    /// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict)
+    fn is_valid_restriction_of(&self, base: &Particle, schema: &Schema) -> bool {
+        if (self.is_empty(schema) && !base.is_emptiable(&schema.modelgroups))
+            || (!self.is_empty(schema) && base.is_empty(schema))
+        {
+            return false;
+        }
+        /// `de` and `be` indicates that expanding element declaration is necessary or not.
+        /// If `true`, expansion is necessary, otherwise not.
+        fn internal(
+            d: &Particle,
+            de: bool,
+            b: &Particle,
+            be: bool,
+            schema: &Schema,
+        ) -> Option<bool> {
+            if de && let Term::ElementDecl(ns, name) = &d.term {
+                let expand = expand_substitution_group(
+                    (ns.clone(), name.clone()),
+                    d.min_occurs,
+                    d.max_occurs,
+                    &schema.substitution_tree,
+                );
+                if !matches!(expand.term, Term::ElementDecl(_, _)) {
+                    return internal(&expand, false, b, be, schema);
+                }
+            }
+            if be && let Term::ElementDecl(ns, name) = &b.term {
+                let expand = expand_substitution_group(
+                    (ns.clone(), name.clone()),
+                    b.min_occurs,
+                    b.max_occurs,
+                    &schema.substitution_tree,
+                );
+                if !matches!(expand.term, Term::ElementDecl(_, _)) {
+                    return internal(d, de, &expand, false, schema);
+                }
+            }
+            match (&d.term, &b.term) {
+                (Term::ElementDecl(ns, name), Term::ElementDecl(bns, bname)) => {
+                    // [rcase-NameAndTypeOK]
+
+                    // [rcase-NameAndTypeOK] clause 2
+                    if !d.check_range_ok(b) {
+                        return Some(false);
+                    }
+
+                    if ns == bns && name == bname {
+                        // Since each declaration distinguishes keys from those in other declarations,
+                        // if the keys match, they are the same declaration, which is a valid restriction.
+                        return Some(true);
+                    }
+
+                    // [rcase-NameAndTypeOK] clause 1
+                    let decl = schema.elem_decls.get(&(ns.clone(), name.clone()))?;
+                    let bdecl = schema.elem_decls.get(&(bns.clone(), bname.clone()))?;
+                    if decl.target_namespace != bdecl.target_namespace || decl.name != bdecl.name {
+                        return Some(false);
+                    }
+
+                    // [rcase-NameAndTypeOK] clause 3
+                    if matches!(decl.scope, Some(Scope::Global))
+                        && matches!(bdecl.scope, Some(Scope::Global))
+                    {
+                        // clause 3.1
+                        return Some(true);
+                    }
+                    // clause 3.2
+                    if !decl.nillable && bdecl.nillable {
+                        // clause 3.2.1
+                        return Some(false);
+                    }
+                    if let Some(ValueConstraint::Fixed(bfixed)) = bdecl.value_constraint.as_ref() {
+                        // clause 3.2.2
+                        if let Some(ValueConstraint::Fixed(fixed)) = decl.value_constraint.as_ref()
+                            && bfixed == fixed
+                        {
+                            // OK, so no op
+                        } else {
+                            return Some(false);
+                        }
+                    }
+                    if !decl.idc_definitions.iter().all(|idc| {
+                        bdecl.idc_definitions.iter().any(|bidc| {
+                            bidc.target_namespace == idc.target_namespace && bidc.name == idc.name
+                        })
+                    }) {
+                        // clause 3.2.3
+                        // This clause is very strange.
+                        // There is no definition of what it means for a set of IDCs to be a
+                        // subset of another set of IDCs.
+                        // According to Section 3.11.1, which states that "Identity-constraint
+                        // definitions are identified by their {name} and {target namespace}",
+                        // it is natural to assume that the equivalence of IDCs can be determined
+                        // by their names.
+                        // On the other hand, IDCs can only be defined as descendants of element
+                        // declarations; they cannot reference other IDCs to incorporate them as
+                        // part of their own IDC, nor can multiple IDCs with the same name exist
+                        // within the same schema.
+                        // Therefore, it is impossible—except for the empty set—for an element
+                        // declaration to have a set of IDCs that is a subset of the set of IDCs
+                        // of any other element declaration.
+                        // The following bug has been reported regarding the XSD specification
+                        // in relation to this unnatural clause. However, since I was unable to
+                        // find a response to this bug report, the true meaning of this clause
+                        // remains unclear.
+                        // https://www.w3.org/Bugs/Public/show_bug.cgi?id=2084
+                        //
+                        // Here, the implementation follows the principle that IDC equivalence
+                        // is determined by name. In other words, an element declaration that
+                        // is a valid restriction of an element declaration with IDCs can have
+                        // no IDCs of its own.
+                        return Some(false);
+                    }
+                    if !bdecl
+                        .disallowed_substitutions
+                        .is_subset_of(&decl.disallowed_substitutions)
+                    {
+                        // clause 3.2.4
+                        return Some(false);
+                    }
+
+                    // clause 3.2.5
+                    let dt = schema.type_defs.get(&decl.type_definition)?;
+                    let bt = schema.type_defs.get(&bdecl.type_definition)?;
+
+                    Some(true)
+                }
+                (_, Term::ElementDecl(_, _)) => Some(false), // Forbidden
+                (Term::ElementDecl(ns, _), Term::Wildcard(wc)) => {
+                    // [rcase-NSCompat]
+                    Some(d.check_range_ok(b) && wc.is_match(ns.as_deref()))
+                }
+                (Term::Wildcard(wc), Term::Wildcard(bwc)) => {
+                    // [rcase-NSSubset]
+                    Some(
+                        d.check_range_ok(b)
+                            && wc.is_subset_of(bwc)
+                            && wc.process_contents >= bwc.process_contents,
+                    )
+                }
+                (_, Term::Wildcard(_)) => {
+                    // [rcase-NSRecurseCheckCardinality]
+
+                    // [rcase-NSRecurseCheckCardinality] clause 2
+                    let (min, max) = d.effective_total_range(&schema.modelgroups)?;
+                    if min < b.min_occurs || b.max_occurs < max || max == usize::MAX {
+                        return Some(false);
+                    }
+                    // [rcase-NSRecurseCheckCardinality] clause 1
+                    let mut children = d.effective_children(schema);
+                    while let Some(child) = children.next() {
+                        if !internal(child.as_ref(), de, b, be, schema)? {
+                            return Some(false);
+                        }
+                    }
+                    Some(true)
+                }
+                (Term::ElementDecl(_, _), Term::ModelGroup(_) | Term::ModelGroupRef(_, _)) => {
+                    // [rcase-RecurseAsIfGroup]
+
+                    // <all>, <sequence>: [rcase-Recurse]
+                    // <choice>: [RecurseLax]
+                    // Considering that the element declaration has minOccurs=maxOccurs=1 and
+                    // that it is mapped to a particle that has that element declaration as a
+                    // single child, the following two conditions must hold in either case:
+                    //     1. It satisfies [range-ok]
+                    //     2. `d` is a valid constraint on one of `b`'s child particles
+                    let compositor = b.model_group(schema)?.compositor;
+                    let dummy = Particle {
+                        min_occurs: 1,
+                        max_occurs: 1,
+                        term: Term::ModelGroup(ModelGroup {
+                            compositor,
+                            particles: vec![],
+                        }),
+                    };
+                    if !dummy.check_range_ok(b) {
+                        return Some(false);
+                    }
+                    let mut children = b.effective_children(schema);
+                    while let Some(child) = children.next() {
+                        if internal(d, de, child.as_ref(), be, schema)? {
+                            return Some(true);
+                        }
+                    }
+                    Some(false)
+                }
+                _ => {
+                    let mg = d.model_group(schema)?;
+                    let bmg = b.model_group(schema)?;
+                    match (mg.compositor, bmg.compositor) {
+                        (Compositor::All, Compositor::All)
+                        | (Compositor::Sequence, Compositor::Sequence) => {
+                            // [rcase-Recurse]
+
+                            if !d.check_range_ok(b) {
+                                // [rcase-Recurse] clause 1
+                                return Some(false);
+                            }
+
+                            let mut dcn = d.effective_children(schema);
+                            let mut bcn = b.effective_children(schema);
+                            'b: while let Some(dc) = dcn.next() {
+                                while let Some(bc) = bcn.next() {
+                                    if internal(dc.as_ref(), de, bc.as_ref(), be, schema)? {
+                                        // [rcase-Recurse] clause 2.1
+                                        continue 'b;
+                                    }
+                                    if !bc.as_ref().is_emptiable(&schema.modelgroups) {
+                                        // [rcase-Recurse] clause 2.2
+                                        return Some(false);
+                                    }
+                                }
+                                return Some(false);
+                            }
+                            while let Some(bc) = bcn.next() {
+                                if !bc.as_ref().is_emptiable(&schema.modelgroups) {
+                                    // [rcase-Recurse] clause 2.2
+                                    return Some(false);
+                                }
+                            }
+                            Some(true)
+                        }
+                        (Compositor::Choice, Compositor::Choice) => {
+                            // [rcase-RecurseLax]
+
+                            if !d.check_range_ok(b) {
+                                // [rcase-RecurseLax] clause 1
+                                return Some(false);
+                            }
+
+                            // [rcase-RecurseLax] clause 2
+                            let mut dcn = d.effective_children(schema);
+                            let mut bcn = b.effective_children(schema);
+                            'b: while let Some(dc) = dcn.next() {
+                                while let Some(bc) = bcn.next() {
+                                    if internal(dc.as_ref(), de, bc.as_ref(), be, schema)? {
+                                        continue 'b;
+                                    }
+                                }
+                                return Some(false);
+                            }
+                            Some(true)
+                        }
+                        (Compositor::Sequence, Compositor::All) => {
+                            // [rcase-RecurseUnordered]
+
+                            if !d.check_range_ok(b) {
+                                // [rcase-RecurseUnordered] clause 1
+                                return Some(false);
+                            }
+                            // [rcase-RecurseUnordered] clause 2
+                            // Since it was difficult to understand the meaning of the specification,
+                            // I referred to Xerces' implementation to understand it.
+                            // Based on my original understanding, when a child of <all> is expanded
+                            // into a substitution group using <choice>, there could be multiple
+                            // potential mappings for the child of `d`; therefore, a greedy match
+                            // would not find the optimal matching, and it would be necessary to solve
+                            // the maximum bipartite matching problem. However, for some reason, Xerces
+                            // handles this using a greedy match.
+                            //
+                            // implementation reference:
+                            // https://github.com/apache/xerces2-j/blob/cf0c517a41b31b0242b96ab1af9627a3ab07fcd2/src/org/apache/xerces/impl/xs/XSConstraints.java#L1295
+                            let mut bpt = vec![];
+                            let mut bcn = b.effective_children(schema);
+                            while let Some(bc) = bcn.next() {
+                                bpt.push(bc);
+                            }
+                            let mut found = vec![false; bpt.len()];
+                            let mut dcn = d.effective_children(schema);
+                            'b: while let Some(dc) = dcn.next() {
+                                for (i, bc) in bpt.iter().enumerate() {
+                                    if internal(dc.as_ref(), de, bc.as_ref(), be, schema)? {
+                                        if found[i] {
+                                            // [rcase-RecurseUnordered] clause 2.1
+                                            return Some(false);
+                                        }
+                                        found[i] = true;
+                                        continue 'b;
+                                    }
+                                }
+                                // [rcase-RecurseUnordered] clause 2.2
+                                return Some(false);
+                            }
+                            // [rcase-RecurseUnordered] clause 2.3
+                            Some(
+                                bpt.into_iter()
+                                    .zip(found)
+                                    .filter_map(|(pt, f)| (!f).then_some(pt))
+                                    .all(|pt| pt.as_ref().is_emptiable(&schema.modelgroups)),
+                            )
+                        }
+                        (Compositor::Sequence, Compositor::Choice) => {
+                            // [rcase-MapAndSum]
+
+                            let mut bpt = vec![];
+                            let mut bcn = b.effective_children(schema);
+                            while let Some(bc) = bcn.next() {
+                                bpt.push(bc);
+                            }
+
+                            let mut count = 0;
+                            let mut dcn = d.effective_children(schema);
+                            while let Some(dc) = dcn.next() {
+                                if !bpt
+                                    .iter()
+                                    .filter_map(|pt| {
+                                        internal(dc.as_ref(), de, pt.as_ref(), be, schema)
+                                    })
+                                    .any(|f| f)
+                                {
+                                    // [rcase-MapAndSum] clause 1
+                                    return Some(false);
+                                }
+                                count += 1;
+                            }
+
+                            // [rcase-MapAndSum] clause 2
+                            let dummy = Particle {
+                                min_occurs: d.min_occurs.saturating_mul(count),
+                                max_occurs: d.max_occurs.saturating_mul(count),
+                                term: Term::ModelGroup(ModelGroup::default()),
+                            };
+                            Some(dummy.check_range_ok(b))
+                        }
+                        _ => Some(false), // Forbidden
+                    }
+                }
+            }
+        }
+        internal(self, true, base, true, schema).is_some_and(|f| f)
+    }
+
+    fn effective_children<'a>(&'a self, schema: &'a Schema) -> EffectiveChildren<'a> {
+        EffectiveChildren {
+            schema,
+            stack: vec![(0, self)],
+            particles: vec![],
+        }
+    }
+
+    fn is_empty(&self, schema: &Schema) -> bool {
+        if matches!(self.term, Term::ElementDecl(_, _) | Term::Wildcard(_)) {
+            return false;
+        }
+        self.effective_children(schema).next().is_none()
+    }
+}
+
+struct EffectiveChildren<'a> {
+    schema: &'a Schema,
+    stack: Vec<(usize, &'a Particle)>,
+    /// If the <choice> that groups the expanded substitution groups is pointless,
+    /// the element declarations under it are placed there temporarily.
+    particles: Vec<Particle>,
+}
+
+impl<'a> EffectiveChildren<'a> {
+    /// Excluding pointless particles, return the child particles of the current particle in order.
+    ///
+    /// # Reference
+    /// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict)
+    fn next<'b>(&'b mut self) -> Option<ParticleRef<'a>> {
+        if let Some(pt) = self.particles.pop() {
+            return Some(ParticleRef::Owned(pt));
+        }
+        while let Some((mut cur, parent)) = self.stack.pop() {
+            match &parent.term {
+                Term::Wildcard(_) => continue,
+                Term::ElementDecl(ns, name) => {
+                    // This branch should not be reached by anything other than the root particle.
+                    assert!(self.stack.is_empty());
+                    // clause 2.1
+                    let key = (ns.clone(), name.clone());
+                    let expanded = expand_substitution_group(
+                        key,
+                        parent.min_occurs,
+                        parent.max_occurs,
+                        &self.schema.substitution_tree,
+                    );
+                    if matches!(expanded.term, Term::ElementDecl(_, _)) {
+                        // Since this is the root particle, there are no more children to traverse.
+                        return None;
+                    }
+                    //
+                    let mg = expanded.model_group(self.schema)?;
+                    self.particles = mg.particles.clone();
+                    return self.particles.pop().map(ParticleRef::Owned);
+                }
+                _ => {
+                    // clause 2.2
+                    let mg = parent.model_group(self.schema)?;
+                    while cur < mg.particles.len() {
+                        let child = &mg.particles[cur];
+                        cur += 1;
+
+                        // Since a wildcard can never be pointless, return it as is.
+                        if matches!(child.term, Term::Wildcard(_)) {
+                            self.stack.push((cur, parent));
+                            return Some(ParticleRef::Borrowed(child));
+                        }
+                        if let Term::ElementDecl(ns, name) = &child.term {
+                            self.stack.push((cur, parent));
+
+                            let key = (ns.clone(), name.clone());
+                            let expanded = expand_substitution_group(
+                                key,
+                                child.min_occurs,
+                                child.max_occurs,
+                                &self.schema.substitution_tree,
+                            );
+                            if matches!(expanded.term, Term::ElementDecl(_, _)) {
+                                // If it is returned without being expanded into <choice>,
+                                // the element declaration particle is returned as-is.
+                                return Some(ParticleRef::Borrowed(child));
+                            }
+
+                            // At this point, `expanded` is a <choice>.
+                            // If minOccurs=maxOccurs=1, and the parent is a <choice>, the clause
+                            // may fall under clauses 2.2.2.1 or 2.2.2.2.2 and become pointless.
+                            // Since it is not expanded into a <choice> when there is only one child,
+                            // it cannot fall under clause 2.2.2.2.1.
+                            return if expanded.min_occurs == 1
+                                && expanded.max_occurs == 1
+                                && matches!(mg.compositor, Compositor::Choice)
+                            {
+                                // `expanded` is pointless
+                                self.particles =
+                                    expanded.model_group(self.schema)?.particles.clone();
+                                self.particles.pop().map(ParticleRef::Owned)
+                            } else {
+                                // `expanded` is non-pointless, so return it as-is.
+                                Some(ParticleRef::Owned(expanded))
+                            };
+                        }
+
+                        // Since it is neither a wildcard nor an element declaration,
+                        // it is a model group.
+                        // If it cannot be retrieved, it indicates that a subcomponent
+                        // is missing; since the process cannot continue normally, it
+                        // returns `None` and terminates.
+                        let cmg = child.model_group(self.schema)?;
+                        match cmg.compositor {
+                            Compositor::Sequence => {
+                                if cmg.particles.is_empty() {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // skip because this is clearly pointless.
+                                    continue;
+                                }
+                                let mut effective_children = child.effective_children(self.schema);
+                                let Some(grand_child) = effective_children.next() else {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // skip because all children are pointless
+                                    continue;
+                                };
+                                if child.min_occurs != 1 || child.max_occurs != 1 {
+                                    // [cos-particle-restrict] clause 2.2.2.1
+                                    self.stack.push((cur, parent));
+                                    return Some(ParticleRef::Borrowed(child));
+                                }
+                                if matches!(mg.compositor, Compositor::Sequence) {
+                                    // [cos-particle-restrict] clause 2.2.2.2.2
+                                    // `child` is pointless because
+                                    //   - `child` is <sequence> (clause 2.2.2.2.2)
+                                    //   - `parent` is also <sequence> (clause 2.2.2.2.2)
+                                    //   - both minOccurs and maxOccurs of `child` are 1. (clause 2.2.2.1)
+                                    self.stack.push((cur, parent));
+                                    self.stack.push((0, child));
+                                    break;
+                                }
+                                // check [cos-particle-restrict] clause 2.2.2.2.1 is satisfied
+                                if effective_children.next().is_some() {
+                                    // `child` is not pointless (not satisfied)
+                                    self.stack.push((cur, parent));
+                                    return Some(ParticleRef::Borrowed(child));
+                                } else {
+                                    // `child` is pointless, (satisfied)
+                                    // so return the only effective child
+                                    self.stack.push((cur, parent));
+                                    return Some(grand_child);
+                                }
+                            }
+                            Compositor::All => {
+                                if cmg.particles.is_empty() {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // skip because this is clearly pointless.
+                                    continue;
+                                }
+                                let mut effective_children = child.effective_children(self.schema);
+                                let Some(grand_child) = effective_children.next() else {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // skip because all children are pointless
+                                    continue;
+                                };
+                                if child.min_occurs != 1 || child.max_occurs != 1 {
+                                    // Since classifying it as pointless when minOccurs=0 and
+                                    // maxOccurs=1 would change the intended meaning, limit
+                                    // this to cases where minOccurs=1 and maxOccurs=1, even
+                                    // though this behavior differs from the specification.
+                                    self.stack.push((cur, parent));
+                                    return Some(ParticleRef::Borrowed(child));
+                                }
+                                if effective_children.next().is_some() {
+                                    // `child` is not pointless
+                                    self.stack.push((cur, parent));
+                                    return Some(ParticleRef::Borrowed(child));
+                                } else {
+                                    // `child` is pointless,
+                                    // so return the only effective child
+                                    self.stack.push((cur, parent));
+                                    return Some(grand_child);
+                                }
+                            }
+                            Compositor::Choice => {
+                                if cmg.particles.is_empty() && child.min_occurs == 0 {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // skip because this is clearly pointless.
+                                    continue;
+                                }
+                                let mut effective_children = child.effective_children(self.schema);
+                                if let Some(grand_child) = effective_children.next() {
+                                    // [cos-particle-restrict] clause 2.2.2
+                                    if child.min_occurs != 1 || child.max_occurs != 1 {
+                                        // [cos-particle-restrict] clause 2.2.2.1
+                                        self.stack.push((cur, parent));
+                                        return Some(ParticleRef::Borrowed(child));
+                                    }
+                                    if matches!(mg.compositor, Compositor::Choice) {
+                                        // [cos-particle-restrict] clause 2.2.2.2.2
+                                        // `child` is pointless because
+                                        //   - `child` is <choice>
+                                        //   - `parent` is also <choice>
+                                        //   - both minOccurs and maxOccurs of `child` are 1
+                                        self.stack.push((cur, parent));
+                                        self.stack.push((0, child));
+                                        break;
+                                    }
+                                    if effective_children.next().is_some() {
+                                        // `child` is non-pointless
+                                        self.stack.push((cur, parent));
+                                        return Some(ParticleRef::Borrowed(child));
+                                    } else {
+                                        // [cos-particle-restrict] clause 2.2.2.2.1
+                                        // `child` is pointless, but `grand_child` is non-pointless.
+                                        self.stack.push((cur, parent));
+                                        return Some(grand_child);
+                                    }
+                                } else if child.min_occurs == 0 {
+                                    // [cos-particle-restrict] clause 2.2.1
+                                    // `child` is pointless
+                                    continue;
+                                } else {
+                                    // non-pointless ?
+                                    // I don't understand the purpose of leaving <choice> without
+                                    // a child, but since clause 2.2.1 states it that way, I have
+                                    // no choice but to treat it as non-pointless.
+                                    self.stack.push((cur, parent));
+                                    return Some(ParticleRef::Borrowed(child));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// # Reference
+/// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict) clause 2.1
+fn expand_substitution_group(
+    key: (Option<Arc<str>>, Arc<str>),
+    min_occurs: usize,
+    max_occurs: usize,
+    substitution_tree: &HashMap<(Option<Arc<str>>, Arc<str>), Vec<(Option<Arc<str>>, Arc<str>)>>,
+) -> Particle {
+    if let Some(next) = substitution_tree.get(&key) {
+        let mut next = next.clone();
+        let mut particles = vec![Particle {
+            min_occurs: 1,
+            max_occurs: 1,
+            term: Term::ElementDecl(key.0, key.1),
+        }];
+        while let Some(key) = next.pop() {
+            if let Some(n) = substitution_tree.get(&key) {
+                next.extend(n.iter().cloned());
+            }
+            particles.push(Particle {
+                min_occurs: 1,
+                max_occurs: 1,
+                term: Term::ElementDecl(key.0, key.1),
+            });
+        }
+        Particle {
+            min_occurs,
+            max_occurs,
+            term: Term::ModelGroup(ModelGroup {
+                compositor: Compositor::Choice,
+                particles,
+            }),
+        }
+    } else {
+        Particle {
+            min_occurs,
+            max_occurs,
+            term: Term::ElementDecl(key.0, key.1),
+        }
+    }
+}
+
+enum ParticleRef<'a> {
+    Borrowed(&'a Particle),
+    Owned(Particle),
+}
+
+impl AsRef<Particle> for ParticleRef<'_> {
+    fn as_ref(&self) -> &Particle {
+        match self {
+            ParticleRef::Borrowed(pt) => pt,
+            ParticleRef::Owned(pt) => pt,
+        }
     }
 }
 
