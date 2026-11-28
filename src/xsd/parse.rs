@@ -21,6 +21,7 @@ use crate::{
             Block, BlockSet, Boundary, Cardinality, Enumeration, Facets, Final, FinalSet, Length,
             Ordered, Pattern, SchemaValue, SchemaValueType, SimpleTypeDefinition, Variety,
             Whitespace, WhitespaceConstraint, XSD_ANY_SIMPLE_TYPE, get_builtin_simple_type,
+            register_builtin_types,
         },
     },
 };
@@ -72,7 +73,6 @@ thread_local! {
     static META_SCHEMA_HOLDER_V1_0: RefCell<Vec<XSDSchema>> = const { RefCell::new(vec![]) };
 }
 
-#[derive(Default)]
 pub struct Schema {
     pub(super) type_defs: HashMap<(Option<Arc<str>>, Arc<str>), TypeDefinition>,
     pub(super) att_decls: HashMap<(Option<Arc<str>>, Arc<str>), AttributeDeclaration>,
@@ -104,6 +104,23 @@ impl Schema {
         }
         for (key, value) in other.notations {
             self.notations.entry(key).or_insert(value);
+        }
+    }
+}
+
+impl Default for Schema {
+    fn default() -> Self {
+        let mut type_defs = HashMap::new();
+        register_builtin_types(&mut type_defs);
+        Self {
+            type_defs,
+            att_decls: HashMap::new(),
+            elem_decls: HashMap::new(),
+            attgroups: HashMap::new(),
+            modelgroups: HashMap::new(),
+            notations: HashMap::new(),
+            merged_uris: HashSet::new(),
+            substitution_tree: HashMap::new(),
         }
     }
 }
@@ -1107,13 +1124,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             .type_defs
             .extract_if(|_, ty| matches!(*ty, TypeDefinition::Simple(_)))
             .collect::<HashMap<_, _>>();
-        self.schema.type_defs.insert(
-            (
-                XSD_ANY_SIMPLE_TYPE.target_namespace.clone(),
-                XSD_ANY_SIMPLE_TYPE.name.clone(),
-            ),
-            TypeDefinition::Simple(XSD_ANY_SIMPLE_TYPE.clone()),
-        );
         while let Some(key) = ret.keys().next().cloned() {
             let value = ret.remove(&key).and_then(|st| st.as_simple_type()).unwrap();
             let mut stack = vec![(key, value)];
@@ -2625,13 +2635,13 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             .extract_if(|_, ty| matches!(*ty, TypeDefinition::Complex(_)))
             .filter_map(|(key, value)| value.as_complex_type().map(|v| (key, v)))
             .collect::<BTreeMap<_, _>>();
-        self.schema.type_defs.insert(
-            XSD_ANY_TYPE.base_type_definition.clone(),
-            TypeDefinition::Complex(XSD_ANY_TYPE.clone()),
-        );
         while let Some((key, value)) = ret.pop_first() {
             let mut stack = vec![(key, value)];
             while let Some((key, value)) = stack.pop() {
+                if value.is_ur_type() {
+                    self.schema.type_defs.insert(key, value.into());
+                    continue;
+                }
                 let base = value.base_type_definition.clone();
                 if let Some(base_type) = ret.remove(&base) {
                     stack.push((key, value));
@@ -7050,6 +7060,18 @@ impl TypeDefinition {
     }
 }
 
+impl From<Arc<SimpleTypeDefinition>> for TypeDefinition {
+    fn from(value: Arc<SimpleTypeDefinition>) -> Self {
+        TypeDefinition::Simple(value)
+    }
+}
+
+impl From<Arc<ComplexTypeDefinition>> for TypeDefinition {
+    fn from(value: Arc<ComplexTypeDefinition>) -> Self {
+        TypeDefinition::Complex(value)
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 enum OwnedTypeDefinition {
     Simple(SimpleTypeDefinition),
@@ -7080,8 +7102,8 @@ enum ContentType {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ComplexTypeDefinition {
-    name: Arc<str>,
-    target_namespace: Option<Arc<str>>,
+    pub(super) name: Arc<str>,
+    pub(super) target_namespace: Option<Arc<str>>,
     base_type_definition: (Option<Arc<str>>, Arc<str>),
     derivation_method: DerivationMethod,
     r#final: FinalSet,
@@ -7108,7 +7130,7 @@ impl ComplexTypeDefinition {
 }
 
 /// [3.4.7 Built-in Complex Type Definition](https://www.w3.org/TR/xmlschema-1/#d0e9252).
-static XSD_ANY_TYPE: LazyLock<Arc<ComplexTypeDefinition>> = LazyLock::new(|| {
+pub(super) static XSD_ANY_TYPE: LazyLock<Arc<ComplexTypeDefinition>> = LazyLock::new(|| {
     let target_namespace = Arc::<str>::from(XML_SCHEMA_NAMESPACE);
     let name = Arc::<str>::from("anyType");
     Arc::new(ComplexTypeDefinition {

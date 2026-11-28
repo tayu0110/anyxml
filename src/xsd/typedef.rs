@@ -12,7 +12,10 @@ use crate::{
     error::XMLError,
     sax::NamespaceStack,
     uri::URIString,
-    xsd::{Schema, XML_SCHEMA_NAMESPACE, XSDError, parse::TypeDefinition},
+    xsd::{
+        Schema, XML_SCHEMA_NAMESPACE, XSDError,
+        parse::{TypeDefinition, XSD_ANY_TYPE},
+    },
 };
 
 #[derive(Debug, Clone, Default)]
@@ -2237,6 +2240,65 @@ pub(super) fn get_builtin_simple_type(
         "unsignedShort" => Some(XSD_UNSIGNED_SHORT.clone()),
         _ => None,
     }
+}
+
+pub(super) fn register_builtin_types(
+    types: &mut HashMap<(Option<Arc<str>>, Arc<str>), TypeDefinition>,
+) {
+    macro_rules! register {
+        ( $ty:expr ) => {
+            types.insert(
+                ($ty.target_namespace.clone(), $ty.name.clone()),
+                $ty.clone().into(),
+            );
+        };
+    }
+    register!(XSD_ANY_TYPE);
+    register!(XSD_ANY_SIMPLE_TYPE);
+    register!(XSD_STRING);
+    register!(XSD_BOOLEAN);
+    register!(XSD_DECIMAL);
+    register!(XSD_FLOAT);
+    register!(XSD_DOUBLE);
+    register!(XSD_DURATION);
+    register!(XSD_DATETIME);
+    register!(XSD_TIME);
+    register!(XSD_DATE);
+    register!(XSD_GYEARMONTH);
+    register!(XSD_GYEAR);
+    register!(XSD_GMONTHDAY);
+    register!(XSD_GDAY);
+    register!(XSD_GMONTH);
+    register!(XSD_HEXBINARY);
+    register!(XSD_BASE64BINARY);
+    register!(XSD_ANYURI);
+    register!(XSD_QNAME);
+    register!(XSD_NOTATION);
+    register!(XSD_NORMALIZED_STRING);
+    register!(XSD_TOKEN);
+    register!(XSD_LANGUAGE);
+    register!(XSD_NMTOKEN);
+    register!(XSD_NMTOKENS);
+    register!(XSD_NAME);
+    register!(XSD_NCNAME);
+    register!(XSD_ID);
+    register!(XSD_IDREF);
+    register!(XSD_IDREFS);
+    register!(XSD_ENTITY);
+    register!(XSD_ENTITIES);
+    register!(XSD_INTEGER);
+    register!(XSD_NONPOSITIVE_INTEGER);
+    register!(XSD_NEGATIVE_INTEGER);
+    register!(XSD_LONG);
+    register!(XSD_INT);
+    register!(XSD_SHORT);
+    register!(XSD_BYTE);
+    register!(XSD_NONNEGATIVE_INTEGER);
+    register!(XSD_UNSIGNED_LONG);
+    register!(XSD_UNSIGNED_INT);
+    register!(XSD_UNSIGNED_SHORT);
+    register!(XSD_UNSIGNED_BYTE);
+    register!(XSD_POSITIVE_INTEGER);
 }
 
 impl Schema {
