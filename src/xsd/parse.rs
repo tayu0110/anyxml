@@ -883,22 +883,24 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             message: Cow::Owned(msg),
                         });
                     } else if cnt == 0 {
+                        self.schema
+                            .modelgroups
+                            .insert((ns.clone(), redefined_name.clone()), redefined);
+                        self.schema
+                            .modelgroups
+                            .insert((ns.clone(), name.clone()), def);
+
                         // [src-redefine] clause 6.2
 
                         // Since [cos-particle-restrict] only defines rules for Particles,
                         // it cannot directly inspect Model Groups, so a dummy Particle is
                         // required.
-                        let dummy = Particle {
+                        let dummy_b = Particle {
                             min_occurs: 1,
                             max_occurs: 1,
-                            ..Default::default()
+                            term: Term::ModelGroupRef(ns.clone(), redefined_name.clone()),
                         };
-                        if !self.is_valid_restriction_model_group(
-                            &dummy,
-                            &def.model_group,
-                            &dummy,
-                            &redefined.model_group,
-                        ) {
+                        if !dummy_b.is_valid_restriction_of(&dummy_b, &self.schema) {
                             let msg = format!(
                                 "'{}{}' is not restricted validly by redefined model group definition.",
                                 ns.as_deref()
@@ -918,10 +920,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             });
                         }
                     }
-                    self.schema
-                        .modelgroups
-                        .insert((ns.clone(), redefined_name), redefined);
-                    self.schema.modelgroups.insert((ns, name), def);
                 }
                 None => {
                     // [src-expredef]
@@ -1101,328 +1099,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             }
         }
         cnt
-    }
-
-    /// Check if this particle is a valid restriction of another particle `base`.
-    ///
-    /// # Reference
-    /// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict)
-    fn is_valid_restriction(&self, restricted: &Particle, base: &Particle) -> bool {
-        if std::ptr::eq(restricted, base) {
-            // [cos-particle-restrict] clause 1
-            return true;
-        }
-
-        match (&base.term, &restricted.term) {
-            (Term::ElementDecl(lns, lloc), Term::ElementDecl(rns, rloc)) => {
-                // "NameAnd- TypeOK" [rcase-NameAndTypeOK]
-
-                // [rcase-NameAndTypeOK] clause 2
-                if !restricted.check_range_ok(base) {
-                    return false;
-                }
-
-                if lns == rns && lloc == rloc {
-                    // Since each declaration distinguishes keys from those in other declarations,
-                    // if the keys match, they are the same declaration, which is a valid restriction.
-                    return true;
-                }
-
-                // [rcase-NameAndTypeOK] clause 1
-                let Some((bdecl, rdecl)) = self
-                    .schema
-                    .elem_decls
-                    .get(&(lns.clone(), lloc.clone()))
-                    .zip(self.schema.elem_decls.get(&(rns.clone(), rloc.clone())))
-                    .filter(|(b, r)| b.target_namespace == r.target_namespace && b.name == r.name)
-                else {
-                    return false;
-                };
-
-                // [rcase-NameAndTypeOK] clause 3
-                if matches!(bdecl.scope, Some(Scope::Global))
-                    && matches!(rdecl.scope, Some(Scope::Global))
-                {
-                    // clause 3.1
-                    true
-                } else {
-                    // clause 3.2
-                    if !bdecl.nillable && rdecl.nillable {
-                        // clause 3.2.1
-                        return false;
-                    }
-                    if let Some(ValueConstraint::Fixed(bfixed)) = bdecl.value_constraint.as_ref() {
-                        // clause 3.2.2
-                        if rdecl.value_constraint.is_none() {
-                            return false;
-                        }
-                        if let Some(ValueConstraint::Fixed(rfixed)) =
-                            rdecl.value_constraint.as_ref()
-                            && bfixed != rfixed
-                        {
-                            return false;
-                        }
-                    }
-                    if !rdecl.idc_definitions.iter().any(|idc| {
-                        bdecl.idc_definitions.iter().all(|bidc| {
-                            bidc.target_namespace != idc.target_namespace || bidc.name != idc.name
-                        })
-                    }) {
-                        // clause 3.2.3
-                        // This clause is very strange.
-                        // There is no definition of what it means for a set of IDCs to be a
-                        // subset of another set of IDCs.
-                        // According to Section 3.11.1, which states that "Identity-constraint
-                        // definitions are identified by their {name} and {target namespace}",
-                        // it is natural to assume that the equivalence of IDCs can be determined
-                        // by their names.
-                        // On the other hand, IDCs can only be defined as descendants of element
-                        // declarations; they cannot reference other IDCs to incorporate them as
-                        // part of their own IDC, nor can multiple IDCs with the same name exist
-                        // within the same schema.
-                        // Therefore, it is impossible—except for the empty set—for an element
-                        // declaration to have a set of IDCs that is a subset of the set of IDCs
-                        // of any other element declaration.
-                        // The following bug has been reported regarding the XSD specification
-                        // in relation to this unnatural clause. However, since I was unable to
-                        // find a response to this bug report, the true meaning of this clause
-                        // remains unclear.
-                        // https://www.w3.org/Bugs/Public/show_bug.cgi?id=2084
-                        //
-                        // Here, the implementation follows the principle that IDC equivalence
-                        // is determined by name. In other words, an element declaration that
-                        // is a valid restriction of an element declaration with IDCs can have
-                        // no IDCs of its own.
-                        return false;
-                    }
-                    if !bdecl
-                        .disallowed_substitutions
-                        .is_subset_of(&rdecl.disallowed_substitutions)
-                    {
-                        // clause 3.2.4
-                        return false;
-                    }
-
-                    // TODO: check clause 3.2.5
-
-                    true
-                }
-            }
-            (Term::ElementDecl(_, _), _) => false, // Forbidden
-            (Term::Wildcard(wc), Term::ElementDecl(ns, _)) => {
-                // "NSCompat" [rcase-NSCompat]
-
-                restricted.check_range_ok(base) && wc.is_match(ns.as_deref())
-            }
-            (Term::Wildcard(base_wc), Term::Wildcard(restricted_wc)) => {
-                // "NSSubset" [rcase-NSSubset]
-
-                // [rcase-NSSubset] clause 1
-                let mut ret = restricted.check_range_ok(base);
-                // [rcase-NSSubset] clause 2
-                ret &= restricted_wc.is_subset_of(base_wc);
-                ret
-            }
-            (Term::Wildcard(_), Term::ModelGroup(mg)) => {
-                // "NSRecurse- CheckCardinality" [rcase-NSRecurseCheckCardinality]
-
-                let Some((min, max)) = restricted.effective_total_range(&self.schema.modelgroups)
-                else {
-                    return false;
-                };
-                mg.particles
-                    .iter()
-                    .all(|p| self.is_valid_restriction(p, base))
-                    && base.min_occurs <= min
-                    && max <= base.max_occurs
-                    && max != usize::MAX
-            }
-            (Term::Wildcard(_), Term::ModelGroupRef(ns, loc)) => {
-                // "NSRecurse- CheckCardinality" [rcase-NSRecurseCheckCardinality]
-
-                let Some(mg) = self.schema.modelgroups.get(&(ns.clone(), loc.clone())) else {
-                    return false;
-                };
-                let Some((min, max)) =
-                    mg.model_group
-                        .effective_total_range(&self.schema.modelgroups, 1, 1)
-                else {
-                    return false;
-                };
-                mg.model_group
-                    .particles
-                    .iter()
-                    .all(|p| self.is_valid_restriction(p, base))
-                    && base.min_occurs <= min
-                    && max <= base.max_occurs
-                    && max != usize::MAX
-            }
-            (Term::ModelGroup(mg), Term::ElementDecl(_, _)) => {
-                // "Recurse- AsIfGroup" [rcase-RecurseAsIfGroup]
-
-                let compositor = mg.compositor;
-                let restricted = Particle {
-                    min_occurs: 1,
-                    max_occurs: 1,
-                    term: Term::ModelGroup(ModelGroup {
-                        compositor,
-                        particles: vec![restricted.clone()],
-                    }),
-                };
-                self.is_valid_restriction(&restricted, base)
-            }
-            (Term::ModelGroupRef(ns, loc), Term::ElementDecl(_, _)) => {
-                // "Recurse- AsIfGroup" [rcase-RecurseAsIfGroup]
-
-                let Some(def) = self.schema.modelgroups.get(&(ns.clone(), loc.clone())) else {
-                    return false;
-                };
-                let compositor = def.model_group.compositor;
-                let restricted = Particle {
-                    min_occurs: 1,
-                    max_occurs: 1,
-                    term: Term::ModelGroup(ModelGroup {
-                        compositor,
-                        particles: vec![restricted.clone()],
-                    }),
-                };
-                self.is_valid_restriction(&restricted, base)
-            }
-            _ => {
-                let Some((bmg, rmg)) = base
-                    .model_group(&self.schema)
-                    .zip(restricted.model_group(&self.schema))
-                else {
-                    return false;
-                };
-                // model group specific constraint
-                //
-                // all-all:             "Recurse" [rcase-Recurse]
-                // choice-choice:       "RecurseLax" [rcase-RecurseLax]
-                // sequence-sequence:   "Recurse" [rcase-Recurse]
-                // other:               Forbidden
-                self.is_valid_restriction_model_group(restricted, rmg, base, bmg)
-            }
-        }
-    }
-
-    /// # Reference
-    /// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict)
-    /// - [rcase-Recurse](https://www.w3.org/TR/xmlschema-1/#rcase-Recurse)
-    fn is_valid_restriction_model_group(
-        &self,
-        restricted: &Particle,
-        restricted_mg: &ModelGroup,
-        base: &Particle,
-        base_mg: &ModelGroup,
-    ) -> bool {
-        match (base_mg.compositor, restricted_mg.compositor) {
-            (Compositor::All, Compositor::All) | (Compositor::Sequence, Compositor::Sequence) => {
-                // "Recurse" [rcase-Recurse]
-
-                // [rcase-Recurse] clause 1
-                let mut ret = restricted.check_range_ok(base);
-                let mut ps = base_mg.particles.iter();
-                // [rcase-Recurse] clause 2
-                for particle in &restricted_mg.particles {
-                    loop {
-                        if let Some(base_particle) = ps.next() {
-                            if self.is_valid_restriction(particle, base_particle) {
-                                // [rcase-Recurse] clause 2.1
-                                break;
-                            }
-                            if !base_particle.is_emptiable(&self.schema.modelgroups) {
-                                // [rcase-Recurse] clause 2.2
-                                ret = false;
-                            }
-                        } else {
-                            if ret {
-                                // [rcase-Recurse] clause 2
-                                ret = false;
-                            }
-                            break;
-                        }
-                    }
-                }
-                ret
-            }
-            (Compositor::Choice, Compositor::Choice) => {
-                // "RecurseLax" [rcase-RecurseLax]
-
-                // [rcase-RecurseLax] clause 1
-                let mut ret = restricted.check_range_ok(base);
-                let mut ps = base_mg.particles.iter();
-                // [rcase-RecurseLax] clause 2
-                for particle in &restricted_mg.particles {
-                    loop {
-                        if let Some(base_particle) = ps.next() {
-                            if self.is_valid_restriction(particle, base_particle) {
-                                break;
-                            }
-                        } else {
-                            if ret {
-                                // [rcase-Recurse] clause 2
-                                ret = false;
-                            }
-                            break;
-                        }
-                    }
-                }
-
-                ret
-            }
-            (Compositor::All, Compositor::Sequence) => {
-                // "Recurse- Unordered" [rcase-RecurseUnordered]
-
-                // [rcase-RecurseUnordered] clause 1
-                let mut ret = restricted.check_range_ok(base);
-                // [rcase-RecurseUnordered] clause 2
-                let mut ok = vec![false; restricted_mg.particles.len()];
-                'b: for base in &base_mg.particles {
-                    for (i, ok) in ok.iter_mut().enumerate() {
-                        if *ok {
-                            continue;
-                        }
-                        if self.is_valid_restriction(&restricted_mg.particles[i], base) {
-                            *ok = true;
-                            continue 'b;
-                        }
-                    }
-
-                    // [rcase-RecurseUnordered] clause 2.3
-                    ret &= base.is_emptiable(&self.schema.modelgroups);
-                }
-                ret
-            }
-            (Compositor::Choice, Compositor::Sequence) => {
-                // "MapAndSum" [rcase-MapAndSum]
-                let min_occurs = restricted
-                    .min_occurs
-                    .saturating_mul(restricted_mg.particles.len());
-                let max_occurs = restricted
-                    .max_occurs
-                    .saturating_mul(restricted_mg.particles.len());
-                let tmp = Particle {
-                    min_occurs,
-                    max_occurs,
-                    term: Term::ModelGroup(ModelGroup {
-                        compositor: Compositor::Choice,
-                        particles: vec![],
-                    }),
-                };
-                // [rcase-MapAndSum] clause 2
-                let mut ret = tmp.check_range_ok(base);
-                // [rcase-MapAndSum] clause 1
-                for particle in &restricted_mg.particles {
-                    ret &= base_mg
-                        .particles
-                        .iter()
-                        .any(|base| self.is_valid_restriction(particle, base));
-                }
-                ret
-            }
-            _ => false, // Forbidden
-        }
     }
 
     fn check_all_simple_type_derivation(&mut self) -> Result<(), XMLError> {
@@ -3942,7 +3618,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                 let valid_restricted = match &base.content_type {
                     ContentType::ElementOnly(bpt) | ContentType::Mixed(bpt) => {
                         // clause 5.4.2
-                        self.is_valid_restriction(pt, bpt)
+                        pt.is_valid_restriction_of(bpt, &self.schema)
                     }
                     ContentType::Empty => {
                         // clause 5.4.2 Note
@@ -7684,8 +7360,12 @@ impl Particle {
             // [range-ok] clause 1
             return false;
         }
-        if base.max_occurs < self.max_occurs || self.max_occurs == usize::MAX {
-            // [range-ok] clause 2
+        if base.max_occurs == usize::MAX {
+            // [range-ok] clause 2.1
+            return true;
+        }
+        if base.max_occurs < self.max_occurs {
+            // [range-ok] clause 2.2
             return false;
         }
         true
@@ -8128,6 +7808,7 @@ impl<'a> EffectiveChildren<'a> {
                     //
                     let mg = expanded.model_group(self.schema)?;
                     self.particles = mg.particles.clone();
+                    self.particles.reverse();
                     return self.particles.pop().map(ParticleRef::Owned);
                 }
                 _ => {
@@ -8170,6 +7851,7 @@ impl<'a> EffectiveChildren<'a> {
                                 // `expanded` is pointless
                                 self.particles =
                                     expanded.model_group(self.schema)?.particles.clone();
+                                self.particles.reverse();
                                 self.particles.pop().map(ParticleRef::Owned)
                             } else {
                                 // `expanded` is non-pointless, so return it as-is.
