@@ -8231,9 +8231,29 @@ impl Wildcard {
                 // clause 1
                 true
             }
-            (NamespaceConstraint::Not(l), NamespaceConstraint::Not(r)) if l == r => {
+            (NamespaceConstraint::Not(l), NamespaceConstraint::Not(r)) => {
                 // clause 2
-                true
+                // If interpreted strictly, [cos-ns-subset] should determine that a subset
+                // exists only when `l == r`; however, considering [cvc-wildcard-namespace],
+                // since (not, absent) allows anything other than absent, and (not, "some_ns")
+                // allows anything other than absent and "some_ns" , it is natural for
+                // (not, "some_ns") to be a subset of (not, absent).
+                // Furthermore, the test suite judges the relationship between `base` and
+                // `derived` in ID=wildZ013a (msData/wildcards/test328873.xsd) as "valid",
+                // and it cannot be said with certainty that this is entirely incorrect.
+                // Therefore, adding `r.is_none()` is warranted here.
+                //
+                // By the way, I also looked into how Xerces handles this, and it appears to
+                // conform to XSD 1.0 (First Edition). Due to an errata in the First Edition,
+                // corrections were made to [cos-aw-union] starting with the Second Edition;
+                // since the union operation does not result in (not, absent) in the First
+                // Edition, the `derived` with ID=wildZ013a is judged to be a valid extension
+                // of `base`. If processed according to the Second Edition, `derived` would
+                // result in (not, absent) and `base` in (not, "a") as the value of
+                // {attribute wildcard}, so this should result in an error under the
+                // specification’s stated processing rules.
+                // Reference: https://www.w3.org/2001/05/xmlschema-errata#e1-10
+                l == r || r.is_none()
             }
             (NamespaceConstraint::List(l), NamespaceConstraint::List(r)) => {
                 // clause 3.1 and 3.2.1
