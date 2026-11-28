@@ -6206,7 +6206,15 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
             SCHEMA_GROUP_NAME | SCHEMA_ALL_NAME | SCHEMA_CHOICE_NAME | SCHEMA_SEQUENCE_NAME => {
                 if let Some(pt) = self.pt_stack.pop() {
                     // model group reference
-                    if let Some(bpt) = self.pt_stack.last_mut()
+                    if matches!(
+                        self.element_stack.last().copied(),
+                        Some(
+                            SCHEMA_GROUP_NAME
+                                | SCHEMA_ALL_NAME
+                                | SCHEMA_CHOICE_NAME
+                                | SCHEMA_SEQUENCE_NAME
+                        )
+                    ) && let Some(bpt) = self.pt_stack.last_mut()
                         && let Term::ModelGroup(mg) = &mut bpt.term
                     {
                         // If a parent particle exists, push to its child particle.
