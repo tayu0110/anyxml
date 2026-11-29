@@ -697,22 +697,18 @@ impl SimpleTypeDefinition {
             }
         }
 
-        let t = types
-            .get(&(target_namespace, name))
-            .and_then(|t| t.as_simple_type())
-            .ok_or(XSDError::MissingSubComponent)?;
-        assert!(!t.is_builtin_type());
+        assert!(!self.is_builtin_type());
         let value = normalize_whitespace(
             value,
-            t.facets
+            self.facets
                 .whitespace
                 .map(|w| w.value)
                 .unwrap_or(Whitespace::Preserve),
         );
-        let value = if t.base_type_definition.0.as_deref() == Some(XML_SCHEMA_NAMESPACE)
-            && t.base_type_definition.1.as_ref() == "anySimpleType"
+        let value = if self.base_type_definition.0.as_deref() == Some(XML_SCHEMA_NAMESPACE)
+            && self.base_type_definition.1.as_ref() == "anySimpleType"
         {
-            match t.variety.as_ref() {
+            match self.variety.as_ref() {
                 Some(Variety::List(ns, name)) => {
                     let collapsed = normalize_whitespace(&value, Whitespace::Collapse);
                     let mut canonic = String::with_capacity(collapsed.len());
@@ -754,7 +750,7 @@ impl SimpleTypeDefinition {
             }
         } else {
             let t = types
-                .get(&t.base_type_definition)
+                .get(&self.base_type_definition)
                 .and_then(|t| t.as_simple_type())
                 .ok_or(XSDError::MissingSubComponent)?;
             t.parse(&value, ns_context, types)?
@@ -776,22 +772,22 @@ impl SimpleTypeDefinition {
             }
         };
 
-        if t.facets.length.is_some_and(|l| length != l.value) {
+        if self.facets.length.is_some_and(|l| length != l.value) {
             // [cvc-length-valid]
             return Err(XMLError::XSDError(XSDError::CvcLengthValid));
         }
-        if t.facets.min_length.is_some_and(|l| length < l.value) {
+        if self.facets.min_length.is_some_and(|l| length < l.value) {
             // [cvc-minLength-valid]
             return Err(XMLError::XSDError(XSDError::CvcMinLengthValid));
         }
-        if t.facets.max_length.is_some_and(|l| l.value < length) {
+        if self.facets.max_length.is_some_and(|l| l.value < length) {
             // [cvc-maxLength-valid]
             return Err(XMLError::XSDError(XSDError::CvcMaxLengthValid));
         }
-        if !t.facets.pattern.is_empty() {
+        if !self.facets.pattern.is_empty() {
             // [cvc-pattern-valid]
             let mut valid = false;
-            for pattern in &t.facets.pattern {
+            for pattern in &self.facets.pattern {
                 let regex =
                     XSRegexp::compile(&pattern.value).map_err(|_| XSDError::CvcPatternValid)?;
                 if regex.is_match(&value.raw_value) {
@@ -803,10 +799,10 @@ impl SimpleTypeDefinition {
                 return Err(XMLError::XSDError(XSDError::CvcPatternValid));
             }
         }
-        if !t.facets.enumeration.is_empty() {
+        if !self.facets.enumeration.is_empty() {
             // [cvc-enumeration-valid]
             let mut valid = false;
-            for enumeration in &t.facets.enumeration {
+            for enumeration in &self.facets.enumeration {
                 if enumeration.value.canonic_value == value.canonic_value {
                     valid = true;
                     break;
@@ -816,31 +812,31 @@ impl SimpleTypeDefinition {
                 return Err(XMLError::XSDError(XSDError::CvcEnumerationValid));
             }
         }
-        if let Some(max) = t.facets.max_inclusive.as_ref() {
+        if let Some(max) = self.facets.max_inclusive.as_ref() {
             // [cvc-maxInclusive-valid]
             if value > max.value {
                 return Err(XMLError::XSDError(XSDError::CvcMaxInclusiveValid));
             }
         }
-        if let Some(max) = t.facets.max_exclusive.as_ref() {
+        if let Some(max) = self.facets.max_exclusive.as_ref() {
             // [cvc-maxExclusive-valid]
             if value >= max.value {
                 return Err(XMLError::XSDError(XSDError::CvcMaxExclusiveValid));
             }
         }
-        if let Some(min) = t.facets.min_exclusive.as_ref() {
+        if let Some(min) = self.facets.min_exclusive.as_ref() {
             // [cvc-minExclusive-valid]
             if value <= min.value {
                 return Err(XMLError::XSDError(XSDError::CvcMinExclusiveValid));
             }
         }
-        if let Some(min) = t.facets.min_inclusive.as_ref() {
+        if let Some(min) = self.facets.min_inclusive.as_ref() {
             // [cvc-minInclusive-valid]
             if value < min.value {
                 return Err(XMLError::XSDError(XSDError::CvcMinInclusiveValid));
             }
         }
-        if let Some(l) = t.facets.total_digits {
+        if let Some(l) = self.facets.total_digits {
             // [cvc-totalDigits-valid]
             let total_digits = match value.canonic_value.split_once('.') {
                 Some(("0", "0")) => 1,
@@ -853,7 +849,7 @@ impl SimpleTypeDefinition {
                 return Err(XMLError::XSDError(XSDError::CvcTotalDigitsValid));
             }
         }
-        if let Some(l) = t.facets.fraction_digits {
+        if let Some(l) = self.facets.fraction_digits {
             // [cvc-fractionDigits-valid]
             let fraction_digits = match value.canonic_value.split_once('.') {
                 Some((_, i)) => i.trim_end_matches('0').len(),

@@ -887,6 +887,14 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                         name.clone(),
                         redefined_name.clone(),
                     );
+
+                    self.schema
+                        .modelgroups
+                        .insert((ns.clone(), redefined_name.clone()), redefined);
+                    self.schema
+                        .modelgroups
+                        .insert((ns.clone(), name.clone()), def);
+
                     if cnt > 1 {
                         // [src-redefine] clause 6.1.1
                         let msg = format!(
@@ -904,13 +912,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             message: Cow::Owned(msg),
                         });
                     } else if cnt == 0 {
-                        self.schema
-                            .modelgroups
-                            .insert((ns.clone(), redefined_name.clone()), redefined);
-                        self.schema
-                            .modelgroups
-                            .insert((ns.clone(), name.clone()), def);
-
                         // [src-redefine] clause 6.2
 
                         // Since [cos-particle-restrict] only defines rules for Particles,
@@ -1128,6 +1129,9 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             .type_defs
             .extract_if(|_, ty| ty.as_simple_type().is_some_and(|t| !t.is_builtin_type()))
             .collect::<HashMap<_, _>>();
+        if self.meta {
+            register_builtin_types(&mut self.schema.type_defs);
+        }
         while let Some(key) = ret.keys().next().cloned() {
             let value = ret.remove(&key).and_then(|st| st.as_simple_type()).unwrap();
             let mut stack = vec![(key, value)];
@@ -1313,7 +1317,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
 
         let mut ret = Ok(());
         let mut new = SimpleTypeDefinition::clone(&ty);
-        if matches!(new.variety, None | Some(Variety::Atomic(_))) {
+        if matches!(new.variety, None | Some(Variety::Atomic(_))) && !base.is_simple_ur_type() {
             new.variety = base.variety.clone();
         }
 
@@ -6075,14 +6079,28 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                 }
             }
             SCHEMA_ELEMENT_NAME => {
-                if let Some(decl) = self.ed_stack.pop()
+                if let Some(mut decl) = self.ed_stack.pop()
                     && !decl.name.is_empty()
                 {
+                    if decl.type_definition.1.is_empty() {
+                        decl.type_definition = (
+                            XSD_ANY_TYPE.target_namespace.clone(),
+                            XSD_ANY_TYPE.name.clone(),
+                        );
+                    }
+
                     let target_namespace = decl.target_namespace.clone();
                     let name = decl.name.clone();
                     if !matches!(decl.scope, Some(Scope::Global)) {
                         self.unnamed += 1;
-                        let name = format!("#local{}/{}", self.unnamed, name).into();
+                        let name = Arc::<str>::from(format!("#local{}/{}", self.unnamed, name));
+                        if let Some(pt) = self.pt_stack.last_mut()
+                            && let Term::ModelGroup(mg) = &mut pt.term
+                            && let Some(pt) = mg.particles.last_mut()
+                            && let Term::ElementDecl(_, local) = &mut pt.term
+                        {
+                            *local = name.clone();
+                        }
                         self.schema
                             .elem_decls
                             .insert((target_namespace, name), decl);
@@ -7246,7 +7264,7 @@ impl AttributeGroupDefinition {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct ModelGroupDefinition {
     name: Arc<str>,
     target_namespace: Option<Arc<str>>,

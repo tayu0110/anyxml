@@ -440,6 +440,12 @@ fn xsts_tests() {
 /// Tuple of test set, test group schema test name and reason.
 const SKIP_SCHEMA_TESTS: &[(&str, &str, &str, &str)] = &[
     (
+        "MS-SimpleType2006-07-15",
+        "stE072",
+        "stE072",
+        "Element declaration that has a fixed value cannot be a simple type derived from xs:ID",
+    ),
+    (
         "MS-Regex2006-07-15",
         "HighSurrogates",
         "HighSurrogates",
@@ -3700,6 +3706,12 @@ const SKIP_SCHEMA_TESTS: &[(&str, &str, &str, &str)] = &[
 ];
 /// Tuple of test set, test group instance test name and reason.
 const SKIP_INSTANCE_TESTS: &[(&str, &str, &str, &str)] = &[
+    (
+        "MS-SimpleType2006-07-15",
+        "stE072",
+        "stE072.v",
+        "Schema is invalid.",
+    ),
     (
         "MS-Regex2006-07-15",
         "reDG2",
