@@ -245,6 +245,7 @@ pub struct XSDParseHandler<H: SAXHandler = DefaultSAXHandler> {
     // context
     target_namespace: Option<Arc<str>>,
     parent_target_namespace: Option<Arc<str>>,
+    chameleon: bool,
     unnamed: usize,
     skip_depth: usize,
     inclusion_state: InclusionState,
@@ -325,6 +326,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             inclusion_state: InclusionState::TopLevel,
             target_namespace: None,
             parent_target_namespace: None,
+            chameleon: false,
             unnamed: 0,
             ns_stack: NamespaceStack::default(),
             element_stack: vec![],
@@ -367,6 +369,8 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             Some((Some(namespace.namespace_name.clone()), loc.into()))
         } else if let Some(namespace) = self.ns_stack.get("") {
             Some((Some(namespace.namespace_name.clone()), value.into()))
+        } else if self.chameleon {
+            Some((self.target_namespace.clone(), value.into()))
         } else {
             Some((None, value.into()))
         }
@@ -1122,7 +1126,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
         let mut ret = self
             .schema
             .type_defs
-            .extract_if(|_, ty| matches!(*ty, TypeDefinition::Simple(_)))
+            .extract_if(|_, ty| ty.as_simple_type().is_some_and(|t| !t.is_builtin_type()))
             .collect::<HashMap<_, _>>();
         while let Some(key) = ret.keys().next().cloned() {
             let value = ret.remove(&key).and_then(|st| st.as_simple_type()).unwrap();
@@ -1274,7 +1278,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
     }
 
     /// # Reference
-    /// - [Schema Component Constraint: Derivation Valid (Restriction, Simple)](https://www.w3.org/TR/xmlschema-1/#cos-st-restricts)
+    /// - [cos-st-restricts](https://www.w3.org/TR/xmlschema-1/#cos-st-restricts)
     fn check_simple_type_derivation(
         &mut self,
         base: Arc<SimpleTypeDefinition>,
@@ -1493,18 +1497,20 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                     }
 
                     // clause 2.3.2.3
-                    let Some(base_item_type) = self
-                        .schema
-                        .type_defs
-                        .get(&(bns.clone(), bname.clone()))
-                        .and_then(|t| t.as_simple_type())
+                    let Some(base_item_type) =
+                        self.schema.type_defs.get(&(bns.clone(), bname.clone()))
                     else {
                         // If the itemType of the base type cannot be resolved,
                         // an error should have already occurred during the base
                         // type derivation check, so no error is reported here.
                         return Err(XMLError::XSDError(XSDError::CosStRestricts));
                     };
-                    self.check_cos_st_derived_ok(&item_type, &base_item_type, FinalSet::default())?;
+                    check_cos_st_derived_ok(
+                        &item_type,
+                        base_item_type,
+                        FinalSet::default(),
+                        &self.schema,
+                    )?;
 
                     // clause 2.3.2.4
                     // This is identical with [cos-applicable-facets].
@@ -1520,29 +1526,16 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             Some(Variety::Union(members)) => {
                 // [cos-st-restricts] clause 3.1
                 // According to Part 2, Section 4.1.2.3, since a member type for which
-                // {variety} is "union" is replaced with that member type, this requirement
-                // is automatically satisfied.
-                // As an exception, since the simple ur-type have {variety} set to "absent",
-                // the simple ur-type cannot be included as a member type.
-                if members.iter().any(|t| {
-                    t.0 == XSD_ANY_SIMPLE_TYPE.target_namespace && t.1 == XSD_ANY_SIMPLE_TYPE.name
-                }) {
-                    let msg = format!(
-                        "The simple ur-type cannot be contained in the memberTypes of union simple type, but the memberTypes of '{}' contains.",
-                        new.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::CosStRestricts),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    return Err(XMLError::XSDError(XSDError::CosStRestricts));
-                }
+                // {variety} is "union" is replaced with that member type, this requirement is
+                // automatically satisfied.
+                // Since a simple ur-type definition has {variety} absent, a strict reading of
+                // the requirement would suggest that it should not be included in
+                // {member type definitions}; however, test suite entry ID=stE053 is marked as
+                // "valid". Among existing implementations, Xerces does not report an error,
+                // while xmllint (libxml2) appears to report an error.
+                // Since XSD 1.1 specifies that "special type definition" must not be included
+                // in {member type definitions}, it is likely that the correct implementation
+                // would exclude them; however, for now, assume that no error is reported.
 
                 let members = members
                     .iter()
@@ -1608,9 +1601,8 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             .schema
                             .type_defs
                             .get(bm)
-                            .and_then(|t| t.as_simple_type())
                             .ok_or(XSDError::MissingSubComponent)?;
-                        self.check_cos_st_derived_ok(m, &bm, FinalSet::default())?;
+                        check_cos_st_derived_ok(m, bm, FinalSet::default(), &self.schema)?;
                     }
 
                     // clause 3.3.2.4
@@ -1638,58 +1630,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
     }
 
     /// # Reference
-    /// - [Schema Component Constraint: Type Derivation OK (Simple)](https://www.w3.org/TR/xmlschema-1/#cos-st-derived-ok)
-    fn check_cos_st_derived_ok(
-        &self,
-        d: &SimpleTypeDefinition,
-        b: &SimpleTypeDefinition,
-        subset: FinalSet,
-    ) -> Result<(), XMLError> {
-        if d.target_namespace == b.target_namespace && d.name == b.name {
-            // clause 1
-            return Ok(());
-        }
-
-        // clause 2
-        if subset.restriction() || b.r#final.restriction() {
-            // clause 2.1
-            return Err(XMLError::XSDError(XSDError::CosStDerivedOk));
-        }
-        let base = self
-            .schema
-            .type_defs
-            .get(&d.base_type_definition)
-            .and_then(|t| t.as_simple_type())
-            .ok_or(XMLError::XSDError(XSDError::CosStDerivedOk))?;
-        if b.target_namespace == base.target_namespace && b.name == base.name {
-            // clause 2.2.1
-            return Ok(());
-        }
-        if !base.is_simple_ur_type() && self.check_cos_st_derived_ok(&base, b, subset).is_ok() {
-            // clause 2.2.2
-            return Ok(());
-        }
-        if b.is_simple_ur_type()
-            && matches!(d.variety, Some(Variety::List(_, _) | Variety::Union(_)))
-        {
-            // clause 2.2.3
-            return Ok(());
-        }
-        if let Some(Variety::Union(members)) = b.variety.as_ref()
-            && members
-                .iter()
-                .filter_map(|member| self.schema.type_defs.get(member))
-                .filter_map(|t| t.as_simple_type())
-                .any(|t| self.check_cos_st_derived_ok(d, &t, subset).is_ok())
-        {
-            // clause 2.2.4
-            return Ok(());
-        }
-        Err(XMLError::XSDError(XSDError::CosStDerivedOk))
-    }
-
-    /// # Reference
-    /// - [Schema Component Constraint: Simple Type Restriction (Facets)](https://www.w3.org/TR/xmlschema-1/#st-restrict-facets)
+    /// - [st-restrict-facets](https://www.w3.org/TR/xmlschema-1/#st-restrict-facets)
     fn process_st_restrict_facets(
         &mut self,
         new: &mut SimpleTypeDefinition,
@@ -2627,7 +2568,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
     }
 
     /// # Reference
-    /// - [3.4.6 Constraints on Complex Type Definition Schema Components](https://www.w3.org/TR/xmlschema-1/#coss-ct)
+    /// - [coss-ct](https://www.w3.org/TR/xmlschema-1/#coss-ct)
     fn check_all_complex_type_derivation(&mut self) -> Result<(), XMLError> {
         let mut ret = self
             .schema
@@ -3249,14 +3190,8 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                     continue;
                 }
 
-                if let Some(bty) = self
-                    .schema
-                    .type_defs
-                    .get(&batt.type_definition)
-                    .and_then(|t| t.as_simple_type())
-                    && self
-                        .check_cos_st_derived_ok(&ty, &bty, FinalSet::default())
-                        .is_err()
+                if let Some(bty) = self.schema.type_defs.get(&batt.type_definition)
+                    && check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &self.schema).is_err()
                 {
                     // clause 2.1.2
                     let msg = format!(
@@ -3497,14 +3432,10 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             });
                             return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
                         };
-                        let Some(bty) = self
-                            .schema
-                            .type_defs
-                            .get(&(bns.clone(), bname.clone()))
-                            .and_then(|t| t.as_simple_type())
+                        let Some(bty) = self.schema.type_defs.get(&(bns.clone(), bname.clone()))
                         else {
                             let msg = format!(
-                                "The simple type '{}{}' is not found in schema.",
+                                "The type definition '{}{}' is not found in schema.",
                                 bns.as_deref()
                                     .map(|ns| format!("{{{ns}}}"))
                                     .unwrap_or_default(),
@@ -3523,8 +3454,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                             return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
                         };
 
-                        if self
-                            .check_cos_st_derived_ok(&ty, &bty, FinalSet::default())
+                        if check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &self.schema)
                             .is_err()
                         {
                             let msg = format!(
@@ -3860,56 +3790,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             }
         }
         Ok(())
-    }
-
-    /// # Reference
-    /// - [cos-ct-derived-ok](https://www.w3.org/TR/xmlschema-1/#cos-ct-derived-ok)
-    fn check_cos_ct_derived_ok(
-        &self,
-        d: &ComplexTypeDefinition,
-        b: &TypeDefinition,
-        subset: FinalSet,
-    ) -> Result<(), XMLError> {
-        if d.target_namespace == b.target_namespace() && d.name == b.name() {
-            // [cos-ct-derived-ok] clause 2.1
-            return Ok(());
-        }
-
-        if (matches!(d.derivation_method, DerivationMethod::Restriction) && subset.restriction())
-            || (matches!(d.derivation_method, DerivationMethod::Extension) && subset.extension())
-        {
-            // [cos-ct-derived-ok] clause 1
-            return Err(XMLError::XSDError(XSDError::CosCtDerivedOk));
-        }
-
-        if d.base_type_definition == (b.target_namespace(), b.name()) {
-            // [cos-ct-derived-ok] clause 2.2
-            return Ok(());
-        }
-
-        // [cos-ct-derived-ok] clause 2.3
-
-        if d.base_type_definition == XSD_ANY_TYPE.base_type_definition {
-            // [cos-ct-derived-ok] clause 2.3.1
-            return Err(XMLError::XSDError(XSDError::CosCtDerivedOk));
-        }
-
-        let ds_base = self
-            .schema
-            .type_defs
-            .get(&d.base_type_definition)
-            .ok_or(XSDError::MissingSubComponent)?;
-        match ds_base {
-            TypeDefinition::Complex(ds_base) => {
-                // [cos-ct-derived-ok] clause 2.3.2.1
-                self.check_cos_ct_derived_ok(ds_base, b, subset)
-            }
-            TypeDefinition::Simple(ds_base) => {
-                // [cos-ct-derived-ok] clause 2.3.2.2
-                let st = b.as_simple_type().ok_or(XSDError::CosCtDerivedOk)?;
-                self.check_cos_st_derived_ok(ds_base, &st, subset)
-            }
-        }
     }
 
     /// # Reference
@@ -4634,18 +4514,14 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             .type_defs
             .get(&par.type_definition)
             .ok_or(XSDError::MissingSubComponent)?;
-        match (t, pt) {
-            (TypeDefinition::Simple(_), TypeDefinition::Complex(_)) => {
-                // The simple type cannot be derived from a complex type.
-                Err(XMLError::XSDError(XSDError::EPropsCorrect))
-            }
-            (TypeDefinition::Simple(d), TypeDefinition::Simple(b)) => {
+        match t {
+            TypeDefinition::Simple(d) => {
                 // check by [cos-st-derived-ok]
-                self.check_cos_st_derived_ok(d, b, decl.substitution_group_exclusions)
+                check_cos_st_derived_ok(d, pt, decl.substitution_group_exclusions, &self.schema)
             }
-            (TypeDefinition::Complex(d), _) => {
+            TypeDefinition::Complex(d) => {
                 // check by [cos-ct-derived-ok]
-                self.check_cos_ct_derived_ok(d, pt, decl.substitution_group_exclusions)
+                check_cos_ct_derived_ok(d, pt, decl.substitution_group_exclusions, &self.schema)
             }
         }
     }
@@ -4839,6 +4715,7 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                                 self.skip_depth += 1;
                                 return;
                             }
+                            self.chameleon = self.target_namespace.is_none();
                             self.target_namespace = Some(parent_target_namespace);
                         } else if let Some(tn) = self.target_namespace.as_deref() {
                             let msg = format!(
@@ -5958,6 +5835,25 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                                 message: Cow::Borrowed(msg),
                             });
                         }
+                    } else if self.element_stack.last() == Some(&SCHEMA_ELEMENT_NAME)
+                        && let Some(decl) = self.ed_stack.last_mut()
+                    {
+                        if !decl.type_definition.1.is_empty() {
+                            // [src-element] clause 3
+                            let msg =
+                                "'type' and <simpleType> must not both be present under <element>.";
+                            self.holder.error(SAXParseError {
+                                error: XMLError::XSDError(XSDError::SrcElement),
+                                level: XMLErrorLevel::Error,
+                                domain: XMLErrorDomain::XSDParser,
+                                line: self.locator.line(),
+                                column: self.locator.column(),
+                                system_id: self.locator.system_id(),
+                                public_id: self.locator.public_id(),
+                                message: Cow::Borrowed(msg),
+                            });
+                        }
+                        decl.type_definition = (target_namespace.clone(), name.clone());
                     }
                     if self.in_redefine() {
                         if let Some(loc) = self.redefined_schema_location.clone() {
@@ -6369,21 +6265,25 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
         let includes = std::mem::take(&mut self.includes);
         let imports = std::mem::take(&mut self.imports);
         let redefines = std::mem::take(&mut self.redefines);
-        if includes.is_empty() && imports.is_empty() && redefines.is_empty() {
-            return;
-        }
-        let mut meta = (!self.meta).then(XSDSchema::parse_meta_schema);
-        // process <include>
-        for include in includes {
-            self.process_include(include, meta.as_mut());
-        }
-        // process <import>
-        for (namespace, import) in imports {
-            self.process_import(import, namespace, meta.as_mut());
-        }
-        // process <redefine>
-        for (location, components) in redefines {
-            self.process_redefine(location, components, meta.as_mut());
+        if !includes.is_empty() || !imports.is_empty() || !redefines.is_empty() {
+            let mut meta = (!self.meta).then(XSDSchema::parse_meta_schema);
+            // process <include>
+            for include in includes {
+                self.chameleon = false;
+                self.process_include(include, meta.as_mut());
+            }
+            // process <import>
+            for (namespace, import) in imports {
+                self.process_import(import, namespace, meta.as_mut());
+            }
+            // process <redefine>
+            for (location, components) in redefines {
+                self.chameleon = false;
+                self.process_redefine(location, components, meta.as_mut());
+            }
+            if let Some(meta) = meta {
+                META_SCHEMA_HOLDER_V1_0.with_borrow_mut(|holder| holder.push(meta));
+            }
         }
         if matches!(self.inclusion_state, InclusionState::TopLevel) {
             // In accordance with the module dependencies,
@@ -6399,9 +6299,6 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                 .and_then(|_| self.check_all_complex_type_derivation())
                 .and_then(|_| self.check_all_elemdecl())
                 .and_then(|_| self.holder.last_error.clone());
-        }
-        if let Some(meta) = meta {
-            META_SCHEMA_HOLDER_V1_0.with_borrow_mut(|holder| holder.push(meta));
         }
     }
 
@@ -6566,6 +6463,131 @@ fn get_process_contents(atts: &Attributes, name: &str) -> Option<ProcessContent>
         "skip" => Some(ProcessContent::Skip),
         "strict" => Some(ProcessContent::Strict),
         _ => None,
+    }
+}
+
+/// # Reference
+/// - [cos-st-derived-ok](https://www.w3.org/TR/xmlschema-1/#cos-st-derived-ok)
+fn check_cos_st_derived_ok(
+    d: &SimpleTypeDefinition,
+    b: &TypeDefinition,
+    subset: FinalSet,
+    schema: &Schema,
+) -> Result<(), XMLError> {
+    match b {
+        TypeDefinition::Complex(ct) => {
+            // A derivation may be valid only if `b` is an ur-type definition.
+            // In this case, apply clauses 2.1, 2.2.1 and 2.2.2 successively
+            // until `d` reduces to a simple ur-type definition.
+            if !ct.is_ur_type() {
+                return Err(XMLError::XSDError(XSDError::CosStDerivedOk));
+            }
+            if d.is_simple_ur_type() {
+                // clause 2.2.2
+                return Ok(());
+            }
+            if subset.restriction() {
+                // clause 2.1
+                return Err(XMLError::XSDError(XSDError::CosStDerivedOk));
+            }
+            let base = schema
+                .type_defs
+                .get(&d.base_type_definition)
+                .and_then(|t| t.as_simple_type())
+                .ok_or(XMLError::XSDError(XSDError::CosStDerivedOk))?;
+            check_cos_st_derived_ok(&base, b, subset, schema)
+        }
+        TypeDefinition::Simple(st) => {
+            if d.target_namespace == st.target_namespace && d.name == st.name {
+                // clause 1
+                return Ok(());
+            }
+
+            // clause 2
+            let base = schema
+                .type_defs
+                .get(&d.base_type_definition)
+                .and_then(|t| t.as_simple_type())
+                .ok_or(XMLError::XSDError(XSDError::CosStDerivedOk))?;
+            if subset.restriction() || base.r#final.restriction() {
+                // clause 2.1
+                return Err(XMLError::XSDError(XSDError::CosStDerivedOk));
+            }
+            if st.target_namespace == base.target_namespace && st.name == base.name {
+                // clause 2.2.1
+                return Ok(());
+            }
+            if !base.is_simple_ur_type()
+                && check_cos_st_derived_ok(&base, b, subset, schema).is_ok()
+            {
+                // clause 2.2.2
+                return Ok(());
+            }
+            if st.is_simple_ur_type()
+                && matches!(d.variety, Some(Variety::List(_, _) | Variety::Union(_)))
+            {
+                // clause 2.2.3
+                return Ok(());
+            }
+            if let Some(Variety::Union(members)) = st.variety.as_ref()
+                && members
+                    .iter()
+                    .filter_map(|member| schema.type_defs.get(member))
+                    .any(|t| check_cos_st_derived_ok(d, t, subset, schema).is_ok())
+            {
+                // clause 2.2.4
+                return Ok(());
+            }
+            Err(XMLError::XSDError(XSDError::CosStDerivedOk))
+        }
+    }
+}
+
+/// # Reference
+/// - [cos-ct-derived-ok](https://www.w3.org/TR/xmlschema-1/#cos-ct-derived-ok)
+fn check_cos_ct_derived_ok(
+    d: &ComplexTypeDefinition,
+    b: &TypeDefinition,
+    subset: FinalSet,
+    schema: &Schema,
+) -> Result<(), XMLError> {
+    if d.target_namespace == b.target_namespace() && d.name == b.name() {
+        // [cos-ct-derived-ok] clause 2.1
+        return Ok(());
+    }
+
+    if (matches!(d.derivation_method, DerivationMethod::Restriction) && subset.restriction())
+        || (matches!(d.derivation_method, DerivationMethod::Extension) && subset.extension())
+    {
+        // [cos-ct-derived-ok] clause 1
+        return Err(XMLError::XSDError(XSDError::CosCtDerivedOk));
+    }
+
+    if d.base_type_definition == (b.target_namespace(), b.name()) {
+        // [cos-ct-derived-ok] clause 2.2
+        return Ok(());
+    }
+
+    // [cos-ct-derived-ok] clause 2.3
+
+    if d.base_type_definition == XSD_ANY_TYPE.base_type_definition {
+        // [cos-ct-derived-ok] clause 2.3.1
+        return Err(XMLError::XSDError(XSDError::CosCtDerivedOk));
+    }
+
+    let ds_base = schema
+        .type_defs
+        .get(&d.base_type_definition)
+        .ok_or(XSDError::MissingSubComponent)?;
+    match ds_base {
+        TypeDefinition::Complex(ds_base) => {
+            // [cos-ct-derived-ok] clause 2.3.2.1
+            check_cos_ct_derived_ok(ds_base, b, subset, schema)
+        }
+        TypeDefinition::Simple(ds_base) => {
+            // [cos-ct-derived-ok] clause 2.3.2.2
+            check_cos_st_derived_ok(ds_base, b, subset, schema)
+        }
     }
 }
 
@@ -7404,7 +7426,7 @@ impl Particle {
     /// # Reference
     /// - [cos-particle-extend](https://www.w3.org/TR/xmlschema-1/#cos-particle-extend)
     fn is_valid_extension_of(&self, base: &Particle, schema: &Schema) -> bool {
-        if std::ptr::eq(self, base) {
+        if std::ptr::eq(self, base) || self.is_identical_to(base, schema) {
             // clause 1
             return true;
         }
@@ -7575,8 +7597,17 @@ impl Particle {
                     // clause 3.2.5
                     let dt = schema.type_defs.get(&decl.type_definition)?;
                     let bt = schema.type_defs.get(&bdecl.type_definition)?;
+                    let subset = Final::Extension | Final::List | Final::Union;
+                    let ret = match dt {
+                        TypeDefinition::Simple(d) => {
+                            check_cos_st_derived_ok(d, bt, subset, schema).is_ok()
+                        }
+                        TypeDefinition::Complex(d) => {
+                            check_cos_ct_derived_ok(d, bt, subset, schema).is_ok()
+                        }
+                    };
 
-                    Some(true)
+                    Some(ret)
                 }
                 (_, Term::ElementDecl(_, _)) => Some(false), // Forbidden
                 (Term::ElementDecl(ns, _), Term::Wildcard(wc)) => {
