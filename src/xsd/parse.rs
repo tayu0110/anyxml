@@ -2594,14 +2594,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                     continue;
                 }
 
-                if !self.schema.type_defs.contains_key(&base.clone())
-                    && let Some(builtin) = get_builtin_simple_type(base.0.as_deref(), &base.1)
-                {
-                    self.schema
-                        .type_defs
-                        .insert(base.clone(), TypeDefinition::Simple(builtin));
-                }
-
                 if let Some(base) = self.schema.type_defs.get(&base).cloned() {
                     if matches!(base, TypeDefinition::Simple(_))
                         && !matches!(value.derivation_method, DerivationMethod::Extension)
@@ -2625,41 +2617,14 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                         stack.clear();
                         break;
                     }
+
                     let mut new = ComplexTypeDefinition::clone(&value);
-                    if self
-                        .compute_attributes_of_complex_type(&mut new, &base)
-                        .is_err()
-                        || self.check_ct_props_correct_4_5(&mut new).is_err()
-                    {
-                        // [ct-props-correct] clause 4, 5
-                        // The error is considered to have already been reported.
-                        stack.clear();
-                        break;
-                    }
-                    if self
-                        .determine_content_type_of_complex_type(&mut new, &base)
-                        .is_err()
-                    {
-                        stack.clear();
-                        break;
-                    }
 
-                    let ret = match new.derivation_method {
-                        DerivationMethod::Restriction => {
-                            // verify [derivation-ok-restriction]
-                            self.check_derivation_ok_restriction(&mut new, &base)
-                        }
-                        DerivationMethod::Extension => {
-                            // verify [cos-ct-extends]
-                            self.check_cos_ct_extends(&mut new, &base)
-                        }
-                    };
+                    // [ct-props-correct] clause 4, 5
+                    self.compute_attributes_of_complex_type(&mut new, &base)?;
+                    self.check_ct_props_correct_4_5(&mut new)?;
 
-                    if ret.is_err() {
-                        // The error is considered to have already been reported.
-                        stack.clear();
-                        break;
-                    }
+                    self.determine_content_type_of_complex_type(&mut new, &base)?;
 
                     self.schema
                         .type_defs
@@ -2680,8 +2645,7 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                         public_id: self.locator.public_id(),
                         message: Cow::Owned(msg),
                     });
-                    stack.clear();
-                    break;
+                    return Err(XMLError::XSDError(XSDError::CtPropsCorrect));
                 } else {
                     let base_ns = base.0.map(|ns| format!("{{{ns}}}")).unwrap_or_default();
                     let msg = format!(
@@ -2703,8 +2667,35 @@ impl<H: SAXHandler> XSDParseHandler<H> {
                         public_id: self.locator.public_id(),
                         message: Cow::Owned(msg),
                     });
-                    stack.clear();
-                    break;
+                    return Err(XMLError::XSDError(XSDError::CtPropsCorrect));
+                }
+            }
+        }
+
+        for def in self
+            .schema
+            .type_defs
+            .values()
+            .filter_map(|t| t.as_complex_type())
+        {
+            match def.derivation_method {
+                DerivationMethod::Restriction => {
+                    // verify [derivation-ok-restriction]
+                    check_derivation_ok_restriction(
+                        &def,
+                        &self.schema,
+                        &mut self.holder,
+                        self.locator.clone(),
+                    )?;
+                }
+                DerivationMethod::Extension => {
+                    // verify [cos-ct-extends]
+                    check_cos_ct_extends(
+                        &def,
+                        &self.schema,
+                        &mut self.holder,
+                        self.locator.clone(),
+                    )?;
                 }
             }
         }
@@ -3083,717 +3074,6 @@ impl<H: SAXHandler> XSDParseHandler<H> {
             }
         }
         ret
-    }
-
-    /// # Reference
-    /// - [derivation-ok-restriction](https://www.w3.org/TR/xmlschema-1/#derivation-ok-restriction)
-    fn check_derivation_ok_restriction(
-        &mut self,
-        new: &mut ComplexTypeDefinition,
-        base: &TypeDefinition,
-    ) -> Result<(), XMLError> {
-        let Some(base) = base.as_complex_type() else {
-            // [derivation-ok-restriction] clause 1
-            let msg = format!(
-                "The base type '{}' of the complex type '{}' is not complex type.",
-                base.display_name(),
-                new.display_name()
-            );
-            self.holder.error(SAXParseError {
-                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                level: XMLErrorLevel::Error,
-                domain: XMLErrorDomain::XSDParser,
-                line: self.locator.line(),
-                column: self.locator.column(),
-                system_id: self.locator.system_id(),
-                public_id: self.locator.public_id(),
-                message: Cow::Owned(msg),
-            });
-            return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-        };
-        if base.r#final.restriction() {
-            // [derivation-ok-restriction] clause 1
-            let msg = format!(
-                "'{}' cannot be derived from '{}' because 'restriction' is prohibited.",
-                new.display_name(),
-                base.display_name(),
-            );
-            self.holder.error(SAXParseError {
-                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                level: XMLErrorLevel::Error,
-                domain: XMLErrorDomain::XSDParser,
-                line: self.locator.line(),
-                column: self.locator.column(),
-                system_id: self.locator.system_id(),
-                public_id: self.locator.public_id(),
-                message: Cow::Owned(msg),
-            });
-            return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-        }
-
-        let mut ret = Ok(());
-        for attuse in &new.attribute_uses {
-            let Some(att) = self.schema.att_decls.get(&attuse.attribute_declaration) else {
-                let msg = format!(
-                    "The attribute declaration '{}' for the complex type '{}' is not found in schema.",
-                    attuse.display_name(),
-                    new.display_name()
-                );
-                self.holder.error(SAXParseError {
-                    error: XMLError::XSDError(XSDError::MissingSubComponent),
-                    level: XMLErrorLevel::Error,
-                    domain: XMLErrorDomain::XSDParser,
-                    line: self.locator.line(),
-                    column: self.locator.column(),
-                    system_id: self.locator.system_id(),
-                    public_id: self.locator.public_id(),
-                    message: Cow::Owned(msg),
-                });
-                ret = Err(XMLError::XSDError(XSDError::MissingSubComponent));
-                continue;
-            };
-            let Some(ty) = self
-                .schema
-                .type_defs
-                .get(&att.type_definition)
-                .and_then(|t| t.as_simple_type())
-            else {
-                continue;
-            };
-            if let Some((batt, battuse)) = base.attribute_uses.iter().find_map(|a| {
-                self.schema
-                    .att_decls
-                    .get(&a.attribute_declaration)
-                    .filter(|batt| batt.target_namespace == att.target_namespace)
-                    .filter(|batt| batt.name == att.name)
-                    .zip(Some(a))
-            }) {
-                // [derivation-ok-restriction] clause 2.1
-
-                if matches!(attuse.required, Occurrence::Optional)
-                    && matches!(battuse.required, Occurrence::Required)
-                {
-                    // clause 2.1.1
-                    let msg = format!(
-                        "The attribute '{}' cannot be optional for '{}' because it is required for the base type '{}'.",
-                        att.display_name(),
-                        new.display_name(),
-                        base.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                    continue;
-                }
-
-                if let Some(bty) = self.schema.type_defs.get(&batt.type_definition)
-                    && check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &self.schema).is_err()
-                {
-                    // clause 2.1.2
-                    let msg = format!(
-                        "The simple type '{}' for the attribute '{}' is not validty derived from '{}' for the base type attribute '{}'.",
-                        ty.display_name(),
-                        att.display_name(),
-                        bty.display_name(),
-                        batt.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                    continue;
-                }
-
-                match (
-                    att.value_constraint.as_ref(),
-                    batt.value_constraint.as_ref(),
-                ) {
-                    (Some(ValueConstraint::Default(_)), Some(ValueConstraint::Fixed(_)))
-                    | (None, Some(ValueConstraint::Fixed(_))) => {
-                        // clause 2.1.3.2
-                        let msg = format!(
-                            "The attribute '{}' has fixed default value for the base type '{}', but '{}' has not.",
-                            att.display_name(),
-                            base.display_name(),
-                            new.display_name()
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                        continue;
-                    }
-                    (Some(ValueConstraint::Fixed(v)), Some(ValueConstraint::Fixed(bv))) => {
-                        // clause 2.1.3.2
-                        if v != bv {
-                            let msg = format!(
-                                "The fixed value of the attribute '{}' for the base type '{}' is '{}', but that for '{}' is '{}'.",
-                                att.display_name(),
-                                base.display_name(),
-                                bv,
-                                new.display_name(),
-                                v,
-                            );
-                            self.holder.error(SAXParseError {
-                                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDParser,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
-                            ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                            continue;
-                        }
-                    }
-                    (_, Some(ValueConstraint::Default(_))) | (_, None) => {
-                        // clause 2.1.3.1
-                    }
-                }
-            } else {
-                // [derivation-ok-restriction] clause 2.2
-                if base
-                    .attribute_wildcard
-                    .as_ref()
-                    .is_none_or(|wildcard| !wildcard.is_match(att.target_namespace.as_deref()))
-                {
-                    let msg = format!(
-                        "The attribute '{}' for the complex type '{}' is not validly restricted.",
-                        att.display_name(),
-                        new.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                }
-            }
-        }
-        for battuse in base
-            .attribute_uses
-            .iter()
-            .filter(|attuse| matches!(attuse.required, Occurrence::Required))
-        {
-            if let Some(batt) = self.schema.att_decls.get(&battuse.attribute_declaration)
-                && !new.attribute_uses.iter().any(|attuse| {
-                    matches!(attuse.required, Occurrence::Required)
-                        && self
-                            .schema
-                            .att_decls
-                            .get(&attuse.attribute_declaration)
-                            .is_some_and(|att| {
-                                att.target_namespace == batt.target_namespace
-                                    && att.name == batt.name
-                            })
-                })
-            {
-                // [derivation-ok-restriction] clause 3
-                let msg = format!(
-                    "The attribute '{}' for the complex type '{}' is required, but is not.",
-                    batt.display_name(),
-                    new.display_name()
-                );
-                self.holder.error(SAXParseError {
-                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                    level: XMLErrorLevel::Error,
-                    domain: XMLErrorDomain::XSDParser,
-                    line: self.locator.line(),
-                    column: self.locator.column(),
-                    system_id: self.locator.system_id(),
-                    public_id: self.locator.public_id(),
-                    message: Cow::Owned(msg),
-                });
-                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-            }
-        }
-
-        if let Some(wc) = new.attribute_wildcard.as_ref() {
-            // [derivation-ok-restriction] clause 4
-            if let Some(bwc) = base.attribute_wildcard.as_ref() {
-                if !wc.is_subset_of(bwc) {
-                    // clause 4.2
-                    let msg = format!(
-                        "The attribute wildcard of the complex type '{}' is not subset of that of the base type '{}'.",
-                        new.display_name(),
-                        base.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                } else if !base.is_ur_type() && wc.process_contents < bwc.process_contents {
-                    // clause 4.3
-                    let msg = format!(
-                        "The process content of the attribute wildcard of the complex type '{}' is weak than that of the base type '{}'.",
-                        new.display_name(),
-                        base.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                }
-            } else {
-                // clause 4.1
-                let msg = format!(
-                    "The complex type '{}' has an attribute wildcard, but the base type '{}' does not.",
-                    new.display_name(),
-                    base.display_name()
-                );
-                self.holder.error(SAXParseError {
-                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                    level: XMLErrorLevel::Error,
-                    domain: XMLErrorDomain::XSDParser,
-                    line: self.locator.line(),
-                    column: self.locator.column(),
-                    system_id: self.locator.system_id(),
-                    public_id: self.locator.public_id(),
-                    message: Cow::Owned(msg),
-                });
-                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-            }
-        }
-
-        // clause 5
-        if base.is_ur_type() {
-            // clause 5.1
-            return ret;
-        }
-
-        match &new.content_type {
-            ContentType::Simple(ns, name) => {
-                // clause 5.2
-                match &base.content_type {
-                    ContentType::Simple(bns, bname) => {
-                        // clause 5.2.2.1
-                        let Some(ty) = self
-                            .schema
-                            .type_defs
-                            .get(&(ns.clone(), name.clone()))
-                            .and_then(|t| t.as_simple_type())
-                        else {
-                            let msg = format!(
-                                "The simple type '{}{}' is not found in schema.",
-                                ns.as_deref()
-                                    .map(|ns| format!("{{{ns}}}"))
-                                    .unwrap_or_default(),
-                                name
-                            );
-                            self.holder.error(SAXParseError {
-                                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDParser,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
-                            return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                        };
-                        let Some(bty) = self.schema.type_defs.get(&(bns.clone(), bname.clone()))
-                        else {
-                            let msg = format!(
-                                "The type definition '{}{}' is not found in schema.",
-                                bns.as_deref()
-                                    .map(|ns| format!("{{{ns}}}"))
-                                    .unwrap_or_default(),
-                                bname
-                            );
-                            self.holder.error(SAXParseError {
-                                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDParser,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
-                            return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                        };
-
-                        if check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &self.schema)
-                            .is_err()
-                        {
-                            let msg = format!(
-                                "The simple content type '{}' for the complex type '{}' is not validly derived from that of the base type '{}'.",
-                                ty.display_name(),
-                                new.display_name(),
-                                base.display_name()
-                            );
-                            self.holder.error(SAXParseError {
-                                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDParser,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
-                            ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                        }
-                    }
-                    ContentType::Mixed(pt) if pt.is_emptiable(&self.schema.modelgroups) => {
-                        // clause 5.2.2.2
-                        // no op
-                    }
-                    _ => {
-                        // clause 5.2.2
-                        let msg = format!(
-                            "The content of the complext type '{}' is a simple type, but that of the base type '{}' is neither a simple type nor a mixed emptiable particle.",
-                            new.display_name(),
-                            base.display_name()
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                    }
-                }
-            }
-            ContentType::Empty => {
-                // clause 5.3
-                match &base.content_type {
-                    ContentType::Empty => {
-                        // clause 5.3.2.1
-                    }
-                    ContentType::ElementOnly(pt) | ContentType::Mixed(pt)
-                        if pt.is_emptiable(&self.schema.modelgroups) =>
-                    {
-                        // clause 5.3.2.2
-                    }
-                    _ => {
-                        let msg = format!(
-                            "The content of the complext type '{}' is empty, but that of the base type '{}' is neither empty nor an emptiable particle.",
-                            new.display_name(),
-                            base.display_name()
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                    }
-                }
-            }
-            ContentType::ElementOnly(pt) | ContentType::Mixed(pt) => {
-                // clause 5.4
-                if matches!(new.content_type, ContentType::Mixed(_))
-                    && !matches!(base.content_type, ContentType::Mixed(_))
-                {
-                    // clause 5.4.1
-                    let msg = format!(
-                        "The complex type '{}' whose content type is mixed cannot be derived from '{}' whose content type is not mixed.",
-                        new.display_name(),
-                        base.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                }
-                let valid_restricted = match &base.content_type {
-                    ContentType::ElementOnly(bpt) | ContentType::Mixed(bpt) => {
-                        // clause 5.4.2
-                        pt.is_valid_restriction_of(bpt, &self.schema)
-                    }
-                    ContentType::Empty => {
-                        // clause 5.4.2 Note
-                        pt.is_empty(&self.schema)
-                    }
-                    _ => {
-                        // It's unclear how to handle cases where the type is simple,
-                        // but since there's no specific mention of it, treat it as an error.
-                        false
-                    }
-                };
-                if !valid_restricted {
-                    let msg = format!(
-                        "The content type of the complex type '{}' is not a valid restriction of that of the base type '{}'.",
-                        new.display_name(),
-                        base.display_name()
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
-                }
-            }
-            _ => unreachable!(),
-        }
-        ret
-    }
-
-    /// # Reference
-    /// - [cos-ct-extends](https://www.w3.org/TR/xmlschema-1/#cos-ct-extends)
-    fn check_cos_ct_extends(
-        &mut self,
-        new: &mut ComplexTypeDefinition,
-        base: &TypeDefinition,
-    ) -> Result<(), XMLError> {
-        match base {
-            TypeDefinition::Simple(base) => {
-                // [cos-ct-extends] clause 2
-
-                if base.r#final.extension() {
-                    // [cos-ct-extends] clause 2.2
-                    let msg = format!(
-                        "'{}' cannot be derived from '{}' because 'extension' is prohibited.",
-                        new.display_name(),
-                        base.display_name(),
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::CosCtExtends),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                }
-
-                if let ContentType::Simple(ns, name) = &new.content_type
-                    && let Some(t) = self.schema.type_defs.get(&(ns.clone(), name.clone()))
-                    && let Some(st) = t.as_simple_type()
-                    && st.target_namespace == base.target_namespace
-                    && st.name == base.name
-                {
-                    // no op
-                } else {
-                    // [cos-ct-extends] clause 2.1
-                    let msg = format!(
-                        "The content simple type of the complex type '{}' is not same as that of the base type '{}'.",
-                        new.display_name(),
-                        base.display_name(),
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::CosCtExtends),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                }
-            }
-            TypeDefinition::Complex(base) => {
-                // [cos-ct-extends] clause 1
-
-                if base.r#final.extension() {
-                    // [cos-ct-extends] clause 1.1
-                    let msg = format!(
-                        "'{}' cannot be derived from '{}' because 'restriction' is prohibited.",
-                        new.display_name(),
-                        base.display_name(),
-                    );
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::CosCtExtends),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(msg),
-                    });
-                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                }
-
-                // [cos-ct-extends] clause 1.2
-                for battuse in &base.attribute_uses {
-                    let Some(batt) = self.schema.att_decls.get(&battuse.attribute_declaration)
-                    else {
-                        continue;
-                    };
-                    if !new
-                        .attribute_uses
-                        .iter()
-                        .filter_map(|au| self.schema.att_decls.get(&au.attribute_declaration))
-                        .any(|att| {
-                            batt.target_namespace == att.target_namespace && batt.name == att.name
-                        })
-                    {
-                        let msg = format!(
-                            "The attribute uses of the complex type '{}' is not a subset of that of the base type '{}'.",
-                            new.display_name(),
-                            base.display_name()
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::CosCtExtends),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                    }
-                }
-
-                if let Some(bwc) = base.attribute_wildcard.as_ref() {
-                    // [cos-ct-extends] clause 1.3
-                    if let Some(wc) = new.attribute_wildcard.as_ref() {
-                        if !bwc.is_subset_of(wc) {
-                            let msg = format!(
-                                "The attribute wildcard of the base complex type '{}' is not a subset of the extended complex type '{}'.",
-                                base.display_name(),
-                                new.display_name()
-                            );
-                            self.holder.error(SAXParseError {
-                                error: XMLError::XSDError(XSDError::CosCtExtends),
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDParser,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
-                            return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                        }
-                    } else {
-                        let msg = format!(
-                            "The base complex type '{}' has an attribute wildcard, but extended complex type '{}' does not.",
-                            base.display_name(),
-                            new.display_name()
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::CosCtExtends),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                    }
-                }
-
-                // [cos-ct-extends] clause 1.4
-                match (&new.content_type, &base.content_type) {
-                    (ContentType::Simple(ns, name), ContentType::Simple(bns, bname))
-                        if ns == bns && name == bname =>
-                    {
-                        // [cos-ct-extends] clause 1.4.1
-                    }
-                    (ContentType::Empty, ContentType::Empty) => {
-                        // [cos-ct-extends] clause 1.4.2
-                    }
-                    (ContentType::ElementOnly(_) | ContentType::Mixed(_), ContentType::Empty) => {
-                        // [cos-ct-extends] clause 1.4.3.1 and 1.4.3.2.1
-                    }
-                    (ContentType::ElementOnly(pt), ContentType::ElementOnly(bpt))
-                    | (ContentType::Mixed(pt), ContentType::Mixed(bpt))
-                        if pt.is_valid_extension_of(bpt, &self.schema) =>
-                    {
-                        // [cos-ct-extends] clause 1.4.3.1 and 1.4.3.2.2
-                    }
-                    _ => {
-                        let msg = format!(
-                            "The content type of the complex type '{}' is not a valid extension of the base type '{}'.",
-                            new.display_name(),
-                            base.display_name(),
-                        );
-                        self.holder.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::CosCtExtends),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDParser,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                        return Err(XMLError::XSDError(XSDError::CosCtExtends));
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// # Reference
@@ -5962,6 +5242,10 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                             public_id: self.locator.public_id(),
                             message: Cow::Borrowed(msg),
                         });
+                    } else if self.element_stack.last() == Some(&SCHEMA_ELEMENT_NAME)
+                        && let Some(ed) = self.ed_stack.last_mut()
+                    {
+                        ed.type_definition = (target_namespace.clone(), name.clone());
                     }
                     if self.in_redefine() {
                         if let Some(loc) = self.redefined_schema_location.clone() {
@@ -6607,6 +5891,718 @@ fn check_cos_ct_derived_ok(
             check_cos_st_derived_ok(ds_base, b, subset, schema)
         }
     }
+}
+
+/// # Reference
+/// - [derivation-ok-restriction](https://www.w3.org/TR/xmlschema-1/#derivation-ok-restriction)
+fn check_derivation_ok_restriction<H: SAXHandler>(
+    new: &ComplexTypeDefinition,
+    schema: &Schema,
+    holder: &mut ErrorHolder<H>,
+    locator: Arc<Locator>,
+) -> Result<(), XMLError> {
+    let Some(base) = schema
+        .type_defs
+        .get(&new.base_type_definition)
+        .and_then(|t| t.as_complex_type())
+    else {
+        // [derivation-ok-restriction] clause 1
+        let msg = format!(
+            "The base type of the complex type '{}' is not complex type.",
+            new.display_name()
+        );
+        holder.error(SAXParseError {
+            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+            level: XMLErrorLevel::Error,
+            domain: XMLErrorDomain::XSDParser,
+            line: locator.line(),
+            column: locator.column(),
+            system_id: locator.system_id(),
+            public_id: locator.public_id(),
+            message: Cow::Owned(msg),
+        });
+        return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+    };
+    if base.r#final.restriction() {
+        // [derivation-ok-restriction] clause 1
+        let msg = format!(
+            "'{}' cannot be derived from '{}' because 'restriction' is prohibited.",
+            new.display_name(),
+            base.display_name(),
+        );
+        holder.error(SAXParseError {
+            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+            level: XMLErrorLevel::Error,
+            domain: XMLErrorDomain::XSDParser,
+            line: locator.line(),
+            column: locator.column(),
+            system_id: locator.system_id(),
+            public_id: locator.public_id(),
+            message: Cow::Owned(msg),
+        });
+        return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+    }
+
+    let mut ret = Ok(());
+    for attuse in &new.attribute_uses {
+        let Some(att) = schema.att_decls.get(&attuse.attribute_declaration) else {
+            let msg = format!(
+                "The attribute declaration '{}' for the complex type '{}' is not found in schema.",
+                attuse.display_name(),
+                new.display_name()
+            );
+            holder.error(SAXParseError {
+                error: XMLError::XSDError(XSDError::MissingSubComponent),
+                level: XMLErrorLevel::Error,
+                domain: XMLErrorDomain::XSDParser,
+                line: locator.line(),
+                column: locator.column(),
+                system_id: locator.system_id(),
+                public_id: locator.public_id(),
+                message: Cow::Owned(msg),
+            });
+            ret = Err(XMLError::XSDError(XSDError::MissingSubComponent));
+            continue;
+        };
+        let Some(ty) = schema
+            .type_defs
+            .get(&att.type_definition)
+            .and_then(|t| t.as_simple_type())
+        else {
+            continue;
+        };
+        if let Some((batt, battuse)) = base.attribute_uses.iter().find_map(|a| {
+            schema
+                .att_decls
+                .get(&a.attribute_declaration)
+                .filter(|batt| batt.target_namespace == att.target_namespace)
+                .filter(|batt| batt.name == att.name)
+                .zip(Some(a))
+        }) {
+            // [derivation-ok-restriction] clause 2.1
+
+            if matches!(attuse.required, Occurrence::Optional)
+                && matches!(battuse.required, Occurrence::Required)
+            {
+                // clause 2.1.1
+                let msg = format!(
+                    "The attribute '{}' cannot be optional for '{}' because it is required for the base type '{}'.",
+                    att.display_name(),
+                    new.display_name(),
+                    base.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                continue;
+            }
+
+            if let Some(bty) = schema.type_defs.get(&batt.type_definition)
+                && check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &schema).is_err()
+            {
+                // clause 2.1.2
+                let msg = format!(
+                    "The simple type '{}' for the attribute '{}' is not validty derived from '{}' for the base type attribute '{}'.",
+                    ty.display_name(),
+                    att.display_name(),
+                    bty.display_name(),
+                    batt.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                continue;
+            }
+
+            match (
+                att.value_constraint.as_ref(),
+                batt.value_constraint.as_ref(),
+            ) {
+                (Some(ValueConstraint::Default(_)), Some(ValueConstraint::Fixed(_)))
+                | (None, Some(ValueConstraint::Fixed(_))) => {
+                    // clause 2.1.3.2
+                    let msg = format!(
+                        "The attribute '{}' has fixed default value for the base type '{}', but '{}' has not.",
+                        att.display_name(),
+                        base.display_name(),
+                        new.display_name()
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                    continue;
+                }
+                (Some(ValueConstraint::Fixed(v)), Some(ValueConstraint::Fixed(bv))) => {
+                    // clause 2.1.3.2
+                    if v != bv {
+                        let msg = format!(
+                            "The fixed value of the attribute '{}' for the base type '{}' is '{}', but that for '{}' is '{}'.",
+                            att.display_name(),
+                            base.display_name(),
+                            bv,
+                            new.display_name(),
+                            v,
+                        );
+                        holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: locator.line(),
+                            column: locator.column(),
+                            system_id: locator.system_id(),
+                            public_id: locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                        ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                        continue;
+                    }
+                }
+                (_, Some(ValueConstraint::Default(_))) | (_, None) => {
+                    // clause 2.1.3.1
+                }
+            }
+        } else {
+            // [derivation-ok-restriction] clause 2.2
+            if base
+                .attribute_wildcard
+                .as_ref()
+                .is_none_or(|wildcard| !wildcard.is_match(att.target_namespace.as_deref()))
+            {
+                let msg = format!(
+                    "The attribute '{}' for the complex type '{}' is not validly restricted.",
+                    att.display_name(),
+                    new.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+            }
+        }
+    }
+    for battuse in base
+        .attribute_uses
+        .iter()
+        .filter(|attuse| matches!(attuse.required, Occurrence::Required))
+    {
+        if let Some(batt) = schema.att_decls.get(&battuse.attribute_declaration)
+            && !new.attribute_uses.iter().any(|attuse| {
+                matches!(attuse.required, Occurrence::Required)
+                    && schema
+                        .att_decls
+                        .get(&attuse.attribute_declaration)
+                        .is_some_and(|att| {
+                            att.target_namespace == batt.target_namespace && att.name == batt.name
+                        })
+            })
+        {
+            // [derivation-ok-restriction] clause 3
+            let msg = format!(
+                "The attribute '{}' for the complex type '{}' is required, but is not.",
+                batt.display_name(),
+                new.display_name()
+            );
+            holder.error(SAXParseError {
+                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                level: XMLErrorLevel::Error,
+                domain: XMLErrorDomain::XSDParser,
+                line: locator.line(),
+                column: locator.column(),
+                system_id: locator.system_id(),
+                public_id: locator.public_id(),
+                message: Cow::Owned(msg),
+            });
+            ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+        }
+    }
+
+    if let Some(wc) = new.attribute_wildcard.as_ref() {
+        // [derivation-ok-restriction] clause 4
+        if let Some(bwc) = base.attribute_wildcard.as_ref() {
+            if !wc.is_subset_of(bwc) {
+                // clause 4.2
+                let msg = format!(
+                    "The attribute wildcard of the complex type '{}' is not subset of that of the base type '{}'.",
+                    new.display_name(),
+                    base.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+            } else if !base.is_ur_type() && wc.process_contents < bwc.process_contents {
+                // clause 4.3
+                let msg = format!(
+                    "The process content of the attribute wildcard of the complex type '{}' is weak than that of the base type '{}'.",
+                    new.display_name(),
+                    base.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+            }
+        } else {
+            // clause 4.1
+            let msg = format!(
+                "The complex type '{}' has an attribute wildcard, but the base type '{}' does not.",
+                new.display_name(),
+                base.display_name()
+            );
+            holder.error(SAXParseError {
+                error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                level: XMLErrorLevel::Error,
+                domain: XMLErrorDomain::XSDParser,
+                line: locator.line(),
+                column: locator.column(),
+                system_id: locator.system_id(),
+                public_id: locator.public_id(),
+                message: Cow::Owned(msg),
+            });
+            ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+        }
+    }
+
+    // clause 5
+    if base.is_ur_type() {
+        // clause 5.1
+        return ret;
+    }
+
+    match &new.content_type {
+        ContentType::Simple(ns, name) => {
+            // clause 5.2
+            match &base.content_type {
+                ContentType::Simple(bns, bname) => {
+                    // clause 5.2.2.1
+                    let Some(ty) = schema
+                        .type_defs
+                        .get(&(ns.clone(), name.clone()))
+                        .and_then(|t| t.as_simple_type())
+                    else {
+                        let msg = format!(
+                            "The simple type '{}{}' is not found in schema.",
+                            ns.as_deref()
+                                .map(|ns| format!("{{{ns}}}"))
+                                .unwrap_or_default(),
+                            name
+                        );
+                        holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: locator.line(),
+                            column: locator.column(),
+                            system_id: locator.system_id(),
+                            public_id: locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                        return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                    };
+                    let Some(bty) = schema.type_defs.get(&(bns.clone(), bname.clone())) else {
+                        let msg = format!(
+                            "The type definition '{}{}' is not found in schema.",
+                            bns.as_deref()
+                                .map(|ns| format!("{{{ns}}}"))
+                                .unwrap_or_default(),
+                            bname
+                        );
+                        holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: locator.line(),
+                            column: locator.column(),
+                            system_id: locator.system_id(),
+                            public_id: locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                        return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                    };
+
+                    if check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &schema).is_err() {
+                        let msg = format!(
+                            "The simple content type '{}' for the complex type '{}' is not validly derived from that of the base type '{}'.",
+                            ty.display_name(),
+                            new.display_name(),
+                            base.display_name()
+                        );
+                        holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: locator.line(),
+                            column: locator.column(),
+                            system_id: locator.system_id(),
+                            public_id: locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                        ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                    }
+                }
+                ContentType::Mixed(pt) if pt.is_emptiable(&schema.modelgroups) => {
+                    // clause 5.2.2.2
+                    // no op
+                }
+                _ => {
+                    // clause 5.2.2
+                    let msg = format!(
+                        "The content of the complext type '{}' is a simple type, but that of the base type '{}' is neither a simple type nor a mixed emptiable particle.",
+                        new.display_name(),
+                        base.display_name()
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                }
+            }
+        }
+        ContentType::Empty => {
+            // clause 5.3
+            match &base.content_type {
+                ContentType::Empty => {
+                    // clause 5.3.2.1
+                }
+                ContentType::ElementOnly(pt) | ContentType::Mixed(pt)
+                    if pt.is_emptiable(&schema.modelgroups) =>
+                {
+                    // clause 5.3.2.2
+                }
+                _ => {
+                    let msg = format!(
+                        "The content of the complext type '{}' is empty, but that of the base type '{}' is neither empty nor an emptiable particle.",
+                        new.display_name(),
+                        base.display_name()
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+                }
+            }
+        }
+        ContentType::ElementOnly(pt) | ContentType::Mixed(pt) => {
+            // clause 5.4
+            if matches!(new.content_type, ContentType::Mixed(_))
+                && !matches!(base.content_type, ContentType::Mixed(_))
+            {
+                // clause 5.4.1
+                let msg = format!(
+                    "The complex type '{}' whose content type is mixed cannot be derived from '{}' whose content type is not mixed.",
+                    new.display_name(),
+                    base.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+            }
+            let valid_restricted = match &base.content_type {
+                ContentType::ElementOnly(bpt) | ContentType::Mixed(bpt) => {
+                    // clause 5.4.2
+                    pt.is_valid_restriction_of(bpt, &schema)
+                }
+                ContentType::Empty => {
+                    // clause 5.4.2 Note
+                    pt.is_empty(&schema)
+                }
+                _ => {
+                    // It's unclear how to handle cases where the type is simple,
+                    // but since there's no specific mention of it, treat it as an error.
+                    false
+                }
+            };
+            if !valid_restricted {
+                let msg = format!(
+                    "The content type of the complex type '{}' is not a valid restriction of that of the base type '{}'.",
+                    new.display_name(),
+                    base.display_name()
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::DerivationOkRestriction),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                ret = Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
+            }
+        }
+        _ => unreachable!(),
+    }
+    ret
+}
+
+/// # Reference
+/// - [cos-ct-extends](https://www.w3.org/TR/xmlschema-1/#cos-ct-extends)
+fn check_cos_ct_extends<H: SAXHandler>(
+    new: &ComplexTypeDefinition,
+    schema: &Schema,
+    holder: &mut ErrorHolder<H>,
+    locator: Arc<Locator>,
+) -> Result<(), XMLError> {
+    let base = schema
+        .type_defs
+        .get(&new.base_type_definition)
+        .ok_or(XSDError::MissingSubComponent)?;
+    match base {
+        TypeDefinition::Simple(base) => {
+            // [cos-ct-extends] clause 2
+
+            if base.r#final.extension() {
+                // [cos-ct-extends] clause 2.2
+                let msg = format!(
+                    "'{}' cannot be derived from '{}' because 'extension' is prohibited.",
+                    new.display_name(),
+                    base.display_name(),
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::CosCtExtends),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                return Err(XMLError::XSDError(XSDError::CosCtExtends));
+            }
+
+            if let ContentType::Simple(ns, name) = &new.content_type
+                && let Some(t) = schema.type_defs.get(&(ns.clone(), name.clone()))
+                && let Some(st) = t.as_simple_type()
+                && st.target_namespace == base.target_namespace
+                && st.name == base.name
+            {
+                // no op
+            } else {
+                // [cos-ct-extends] clause 2.1
+                let msg = format!(
+                    "The content simple type of the complex type '{}' is not same as that of the base type '{}'.",
+                    new.display_name(),
+                    base.display_name(),
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::CosCtExtends),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                return Err(XMLError::XSDError(XSDError::CosCtExtends));
+            }
+        }
+        TypeDefinition::Complex(base) => {
+            // [cos-ct-extends] clause 1
+
+            if base.r#final.extension() {
+                // [cos-ct-extends] clause 1.1
+                let msg = format!(
+                    "'{}' cannot be derived from '{}' because 'restriction' is prohibited.",
+                    new.display_name(),
+                    base.display_name(),
+                );
+                holder.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::CosCtExtends),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDParser,
+                    line: locator.line(),
+                    column: locator.column(),
+                    system_id: locator.system_id(),
+                    public_id: locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                return Err(XMLError::XSDError(XSDError::CosCtExtends));
+            }
+
+            // [cos-ct-extends] clause 1.2
+            for battuse in &base.attribute_uses {
+                let Some(batt) = schema.att_decls.get(&battuse.attribute_declaration) else {
+                    continue;
+                };
+                if !new
+                    .attribute_uses
+                    .iter()
+                    .filter_map(|au| schema.att_decls.get(&au.attribute_declaration))
+                    .any(|att| {
+                        batt.target_namespace == att.target_namespace && batt.name == att.name
+                    })
+                {
+                    let msg = format!(
+                        "The attribute uses of the complex type '{}' is not a subset of that of the base type '{}'.",
+                        new.display_name(),
+                        base.display_name()
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::CosCtExtends),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
+                }
+            }
+
+            if let Some(bwc) = base.attribute_wildcard.as_ref() {
+                // [cos-ct-extends] clause 1.3
+                if let Some(wc) = new.attribute_wildcard.as_ref() {
+                    if !bwc.is_subset_of(wc) {
+                        let msg = format!(
+                            "The attribute wildcard of the base complex type '{}' is not a subset of the extended complex type '{}'.",
+                            base.display_name(),
+                            new.display_name()
+                        );
+                        holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::CosCtExtends),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: locator.line(),
+                            column: locator.column(),
+                            system_id: locator.system_id(),
+                            public_id: locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                        return Err(XMLError::XSDError(XSDError::CosCtExtends));
+                    }
+                } else {
+                    let msg = format!(
+                        "The base complex type '{}' has an attribute wildcard, but extended complex type '{}' does not.",
+                        base.display_name(),
+                        new.display_name()
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::CosCtExtends),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
+                }
+            }
+
+            // [cos-ct-extends] clause 1.4
+            match (&new.content_type, &base.content_type) {
+                (ContentType::Simple(ns, name), ContentType::Simple(bns, bname))
+                    if ns == bns && name == bname =>
+                {
+                    // [cos-ct-extends] clause 1.4.1
+                }
+                (ContentType::Empty, ContentType::Empty) => {
+                    // [cos-ct-extends] clause 1.4.2
+                }
+                (ContentType::ElementOnly(_) | ContentType::Mixed(_), ContentType::Empty) => {
+                    // [cos-ct-extends] clause 1.4.3.1 and 1.4.3.2.1
+                }
+                (ContentType::ElementOnly(pt), ContentType::ElementOnly(bpt))
+                | (ContentType::Mixed(pt), ContentType::Mixed(bpt))
+                    if pt.is_valid_extension_of(bpt, &schema) =>
+                {
+                    // [cos-ct-extends] clause 1.4.3.1 and 1.4.3.2.2
+                }
+                _ => {
+                    let msg = format!(
+                        "The content type of the complex type '{}' is not a valid extension of the base type '{}'.",
+                        new.display_name(),
+                        base.display_name(),
+                    );
+                    holder.error(SAXParseError {
+                        error: XMLError::XSDError(XSDError::CosCtExtends),
+                        level: XMLErrorLevel::Error,
+                        domain: XMLErrorDomain::XSDParser,
+                        line: locator.line(),
+                        column: locator.column(),
+                        system_id: locator.system_id(),
+                        public_id: locator.public_id(),
+                        message: Cow::Owned(msg),
+                    });
+                    return Err(XMLError::XSDError(XSDError::CosCtExtends));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 struct MetaSchemaParseHandler;
