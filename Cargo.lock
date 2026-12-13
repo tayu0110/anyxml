@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "anyxml-cli"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "anyxml",
  "clap",
