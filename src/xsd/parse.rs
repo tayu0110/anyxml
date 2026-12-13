@@ -6006,7 +6006,7 @@ fn check_derivation_ok_restriction<H: SAXHandler>(
             }
 
             if let Some(bty) = schema.type_defs.get(&batt.type_definition)
-                && check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &schema).is_err()
+                && check_cos_st_derived_ok(&ty, bty, FinalSet::default(), schema).is_err()
             {
                 // clause 2.1.2
                 let msg = format!(
@@ -6265,7 +6265,7 @@ fn check_derivation_ok_restriction<H: SAXHandler>(
                         return Err(XMLError::XSDError(XSDError::DerivationOkRestriction));
                     };
 
-                    if check_cos_st_derived_ok(&ty, bty, FinalSet::default(), &schema).is_err() {
+                    if check_cos_st_derived_ok(&ty, bty, FinalSet::default(), schema).is_err() {
                         let msg = format!(
                             "The simple content type '{}' for the complex type '{}' is not validly derived from that of the base type '{}'.",
                             ty.display_name(),
@@ -6367,11 +6367,11 @@ fn check_derivation_ok_restriction<H: SAXHandler>(
             let valid_restricted = match &base.content_type {
                 ContentType::ElementOnly(bpt) | ContentType::Mixed(bpt) => {
                     // clause 5.4.2
-                    pt.is_valid_restriction_of(bpt, &schema)
+                    pt.is_valid_restriction_of(bpt, schema)
                 }
                 ContentType::Empty => {
                     // clause 5.4.2 Note
-                    pt.is_empty(&schema)
+                    pt.is_empty(schema)
                 }
                 _ => {
                     // It's unclear how to handle cases where the type is simple,
@@ -6577,7 +6577,7 @@ fn check_cos_ct_extends<H: SAXHandler>(
                 }
                 (ContentType::ElementOnly(pt), ContentType::ElementOnly(bpt))
                 | (ContentType::Mixed(pt), ContentType::Mixed(bpt))
-                    if pt.is_valid_extension_of(bpt, &schema) =>
+                    if pt.is_valid_extension_of(bpt, schema) =>
                 {
                     // [cos-ct-extends] clause 1.4.3.1 and 1.4.3.2.2
                 }
