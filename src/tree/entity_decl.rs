@@ -77,7 +77,7 @@ impl EntityDecl {
         value: Rc<str>,
         owner_document: Document,
     ) -> Result<Self, XMLTreeError> {
-        if !XMLVersion::XML10.validate_name(&name) {
+        if !XMLVersion::XML10.validate_name(name.strip_prefix('%').unwrap_or(&name)) {
             return Err(XMLTreeError::InvalidName);
         }
         Ok(Node::create_node(
@@ -100,7 +100,7 @@ impl EntityDecl {
         public_id: Option<Rc<str>>,
         owner_document: Document,
     ) -> Result<Self, XMLTreeError> {
-        if !XMLVersion::XML10.validate_name(&name) {
+        if !XMLVersion::XML10.validate_name(name.strip_prefix('%').unwrap_or(&name)) {
             return Err(XMLTreeError::InvalidName);
         }
         Ok(Node::create_node(
