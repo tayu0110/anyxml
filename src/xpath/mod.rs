@@ -1270,11 +1270,8 @@ impl NodeTest {
                 .is_some_and(|ns| Some(ns) == element.namespace_name().as_deref()),
             NodeTest::QName(qname) => {
                 if let Some((prefix, local_name)) = qname.split_once(':') {
-                    element
-                        .search_namespace_by_prefix(Some(prefix))
-                        .map(|namespace| namespace.namespace_name())
-                        .as_deref()
-                        .or_else(|| namespace_set.get(Some(prefix)))
+                    namespace_set
+                        .get(Some(prefix))
                         .is_some_and(|namespace_name| {
                             element.namespace_name().as_deref() == Some(namespace_name)
                                 && local_name == element.local_name().as_ref()
