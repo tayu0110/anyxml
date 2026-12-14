@@ -265,6 +265,7 @@ impl XPathExpression {
                 | NodeType::Comment
                 | NodeType::Text
                 | NodeType::CDATASection
+                | NodeType::Namespace
         ) {
             return Err(XPathError::UnsupportedNodeType);
         }
@@ -1594,6 +1595,55 @@ mod tests {
             .unwrap()[0]
             .clone();
         assert_eq!(ch2_1.text_content(), "gch3");
+    }
+
+    #[test]
+    fn namespace_context_node_tests() {
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/namespace/namespace33.xml
+        const DOC: &str = r#"<?xml version="1.0"?>
+        <docs>
+          <doc xmlns:ext="http://somebody.elses.extension">
+            <section xmlns:foo="http://foo.com">
+              <inner xmlns:whiz="http://whiz.com/special/page"/>
+            </section>
+          </doc>
+        </docs>"#;
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(DOC, None).unwrap();
+
+        let doc = reader.handler.document;
+        let inner = doc.xpath("//inner[1]").unwrap().as_nodeset().unwrap()[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(&*inner.name(), "inner");
+
+        let ns = inner.xpath("namespace::*").unwrap().as_nodeset().unwrap();
+        assert_eq!(ns.len(), 4);
+        let mut ns = ns
+            .into_iter()
+            .map(|ns| ns.as_namespace().unwrap())
+            .collect::<Vec<_>>();
+        ns.sort_by_key(|ns| ns.namespace_name());
+
+        assert_eq!(&*ns[0].namespace_name(), "http://foo.com");
+        assert_eq!(&*ns[1].namespace_name(), "http://somebody.elses.extension");
+        assert_eq!(&*ns[2].namespace_name(), "http://whiz.com/special/page");
+        assert_eq!(&*ns[3].namespace_name(), XML_XML_NAMESPACE);
+
+        assert_eq!(
+            &*ns[0]
+                .xpath("namespace-uri(.)")
+                .unwrap()
+                .as_string()
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            &*ns[0].xpath("string()").unwrap().as_string().unwrap(),
+            "http://foo.com"
+        );
     }
 
     #[test]
