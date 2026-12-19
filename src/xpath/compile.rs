@@ -4,7 +4,7 @@ use crate::{
     XMLVersion,
     xpath::{
         Axis, NodeTest, XPathCompileError, XPathContext, XPathExpression, XPathSyntaxTree,
-        xslt::register_xslt_functions,
+        register_exslt_functions, xslt::register_xslt_functions,
     },
 };
 
@@ -28,6 +28,7 @@ pub fn compile(mut xpath: &str) -> Result<XPathExpression, XPathCompileError> {
     assert_eq!(context.size, 1);
     assert_eq!(context.position, 1);
     register_xslt_functions(&mut context.functions);
+    register_exslt_functions(&mut context.functions);
     Ok(XPathExpression {
         root,
         tree,

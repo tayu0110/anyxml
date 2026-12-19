@@ -10,58 +10,69 @@ type XPathFunction = fn(&mut XPathContext, usize) -> Result<XPathObject, XPathEr
 
 #[derive(Clone)]
 pub(super) struct FunctionLibrary {
-    map: HashMap<Cow<'static, str>, XPathFunction>,
+    map: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), XPathFunction>,
 }
 
 impl FunctionLibrary {
-    pub(super) fn get(&self, name: &str) -> Result<XPathFunction, XPathError> {
+    pub(super) fn get(
+        &self,
+        namespace_name: Option<&str>,
+        name: &str,
+    ) -> Result<XPathFunction, XPathError> {
         self.map
-            .get(name)
+            .get(&(namespace_name.map(From::from), Cow::Borrowed(name)))
             .copied()
             .ok_or(XPathError::UnresolvableFunctionName)
     }
 
-    pub(super) fn register_function(&mut self, name: &'static str, func: XPathFunction) {
-        self.map.insert(Cow::Borrowed(name), func);
+    pub(super) fn register_function(
+        &mut self,
+        namespace_name: Option<&'static str>,
+        name: &'static str,
+        func: XPathFunction,
+    ) {
+        self.map
+            .insert((namespace_name.map(From::from), Cow::Borrowed(name)), func);
     }
 }
 
+#[rustfmt::skip]
 impl Default for FunctionLibrary {
     fn default() -> Self {
         // XPath core function library
         Self {
             map: HashMap::from([
                 // 4.1 Node Set Functions
-                (Cow::Borrowed("last"), last as _),
-                (Cow::Borrowed("position"), position as _),
-                (Cow::Borrowed("count"), count as _),
-                (Cow::Borrowed("id"), id as _),
-                (Cow::Borrowed("local-name"), local_name as _),
-                (Cow::Borrowed("namespace-uri"), namespace_uri as _),
-                (Cow::Borrowed("name"), name as _),
+                ((None, Cow::Borrowed("last")), last as _),
+                ((None, Cow::Borrowed("position")), position as _),
+                ((None, Cow::Borrowed("count")), count as _),
+                ((None, Cow::Borrowed("id")), id as _),
+                ((None, Cow::Borrowed("local-name")), local_name as _),
+                ((None, Cow::Borrowed("namespace-uri")), namespace_uri as _),
+                ((None, Cow::Borrowed("name")), name as _),
                 // 4.2 String Functions
-                (Cow::Borrowed("string"), string as _),
-                (Cow::Borrowed("concat"), concat as _),
-                (Cow::Borrowed("starts-with"), starts_with as _),
-                (Cow::Borrowed("contains"), contains as _),
-                (Cow::Borrowed("substring-before"), substring_before as _),
-                (Cow::Borrowed("substring-after"), substring_after as _),
-                (Cow::Borrowed("substring"), substring as _),
-                (Cow::Borrowed("string-length"), string_length as _),
-                (Cow::Borrowed("normalize-space"), normalize_space as _),
-                (Cow::Borrowed("translate"), translate as _),
+                ((None, Cow::Borrowed("string")), string as _),
+                ((None, Cow::Borrowed("concat")), concat as _),
+                ((None, Cow::Borrowed("starts-with")), starts_with as _),
+                ((None, Cow::Borrowed("contains")), contains as _),
+                ((None, Cow::Borrowed("substring-before")), substring_before as _),
+                ((None, Cow::Borrowed("substring-after")), substring_after as _),
+                ((None, Cow::Borrowed("substring")), substring as _),
+                ((None, Cow::Borrowed("string-length")), string_length as _),
+                ((None, Cow::Borrowed("normalize-space")), normalize_space as _),
+                ((None, Cow::Borrowed("translate")), translate as _),
                 // 4.3 Boolean Functions
-                (Cow::Borrowed("boolean"), boolean as _),
-                (Cow::Borrowed("not"), not as _),
-                (Cow::Borrowed("true"), r#true as _),
-                (Cow::Borrowed("false"), r#false as _),
-                (Cow::Borrowed("lang"), lang as _),
+                ((None, Cow::Borrowed("boolean")), boolean as _),
+                ((None, Cow::Borrowed("not")), not as _),
+                ((None, Cow::Borrowed("true")), r#true as _),
+                ((None, Cow::Borrowed("false")), r#false as _),
+                ((None, Cow::Borrowed("lang")), lang as _),
                 // 4.4 Number Functions
-                (Cow::Borrowed("number"), number as _),
-                (Cow::Borrowed("sum"), sum as _),
-                (Cow::Borrowed("floor"), floor as _),
-                (Cow::Borrowed("ceiling"), ceiling as _),
-                (Cow::Borrowed("round"), round as _),
+                ((None, Cow::Borrowed("number")), number as _),
+                ((None, Cow::Borrowed("sum")), sum as _),
+                ((None, Cow::Borrowed("floor")), floor as _),
+                ((None, Cow::Borrowed("ceiling")), ceiling as _),
+                ((None, Cow::Borrowed("round")), round as _),
             ]),
         }
     }

@@ -8,8 +8,8 @@ use anyxml::{
     relaxng::RelaxNGSchema,
     sax::{
         AttributeType, Attributes, ContentSpec, DebugHandler, DefaultDecl, DefaultSAXHandler,
-        EntityResolver, ErrorHandler, InputSource, ParseError, ParserOption, SAXHandler, XMLReader,
-        error::SAXParseError,
+        EntityResolver, ErrorHandler, InputSource, ParseError, ParserConfig, ParserOption,
+        SAXHandler, XMLReader, error::SAXParseError,
     },
     stax::{XMLStreamReaderBuilder, events::XMLEvent},
     tree::TreeBuildHandler,
@@ -17,12 +17,27 @@ use anyxml::{
     xinclude::XIncludeProcessor,
     xpath::{XPathObject, evaluate_reader, evaluate_uri},
 };
-use clap::Parser;
+use clap::{ArgAction, Parser};
 
 #[derive(clap::Parser, Debug)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// enable loading external general entities
+    #[clap(long, action = ArgAction::SetTrue)]
+    external_general_entities: bool,
+    /// enable loading external parameter entities
+    #[clap(long, action = ArgAction::SetTrue)]
+    external_parameter_entities: bool,
+    /// shorthand of '--external-general-entities --external-parameter-entities'
+    #[clap(long, action = ArgAction::SetTrue)]
+    external_entities: bool,
+    /// enable XML Catalogs PI awareness
+    #[clap(long, action = ArgAction::SetTrue)]
+    catalog_pi: bool,
+    /// resolve URIs that appears in DTD
+    #[clap(long, action = ArgAction::SetTrue)]
+    resolve_dtd_uris: bool,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -75,10 +90,30 @@ pub enum ValidationScheme {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if cli.external_entities {
+        cli.external_general_entities = true;
+        cli.external_parameter_entities = true;
+    }
+
+    // create parser config
+    let mut config = ParserConfig::default();
+    if cli.external_general_entities {
+        config |= ParserOption::ExternalGeneralEntities;
+    }
+    if cli.external_parameter_entities {
+        config |= ParserOption::ExternalParameterEntities;
+    }
+    if cli.catalog_pi {
+        config |= ParserOption::CatalogPIAware;
+    }
+    if cli.resolve_dtd_uris {
+        config |= ParserOption::ResolveDTDURIs;
+    }
+
     match cli.command {
-        Command::Show { xinclude, document } => do_show_command(xinclude, document)?,
-        Command::Inspect { mode, document } => do_inspect_command(mode, document)?,
+        Command::Show { xinclude, document } => do_show_command(xinclude, document, config)?,
+        Command::Inspect { mode, document } => do_inspect_command(mode, document, config)?,
         Command::Validate {
             mode,
             schema,
@@ -89,9 +124,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn do_show_command(xinclude: bool, document: Option<String>) -> Result<(), XMLError> {
+fn do_show_command(
+    xinclude: bool,
+    document: Option<String>,
+    config: ParserConfig,
+) -> Result<(), XMLError> {
     let handler = TreeBuildHandler::default();
-    let mut reader = XMLReader::builder().set_handler(handler).build();
+    let mut reader = XMLReader::builder()
+        .set_parser_config(config)
+        .set_handler(handler)
+        .build();
     if let Some(document) = document {
         let uri = URIString::parse(document)?;
         reader.parse_uri(uri, None)?;
@@ -294,10 +336,15 @@ impl SAXHandler for CompactDebugHandler {
     }
 }
 
-fn do_inspect_command(mode: InspectMode, document: Option<String>) -> Result<(), XMLError> {
+fn do_inspect_command(
+    mode: InspectMode,
+    document: Option<String>,
+    config: ParserConfig,
+) -> Result<(), XMLError> {
     match mode {
         InspectMode::SAX => {
             let mut reader = XMLReader::builder()
+                .set_parser_config(config)
                 .set_handler(CompactDebugHandler::new())
                 .build();
             if let Some(document) = document {
@@ -313,6 +360,7 @@ fn do_inspect_command(mode: InspectMode, document: Option<String>) -> Result<(),
         }
         InspectMode::SAXProgressive => {
             let mut reader = XMLReader::builder()
+                .set_parser_config(config)
                 .set_handler(DebugHandler::default())
                 .progressive_parser()
                 .build();
@@ -344,7 +392,9 @@ fn do_inspect_command(mode: InspectMode, document: Option<String>) -> Result<(),
             stdout.flush()?;
         }
         InspectMode::StAX => {
-            let mut reader = XMLStreamReaderBuilder::new().build();
+            let mut reader = XMLStreamReaderBuilder::new()
+                .set_parser_config(config)
+                .build();
             if let Some(document) = document {
                 let uri = URIString::parse(document)?;
                 reader.parse_uri(uri, None)?;

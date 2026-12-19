@@ -54,6 +54,7 @@
 //! ```
 
 mod compile;
+mod exslt;
 mod function;
 mod ops;
 mod step;
@@ -62,6 +63,7 @@ mod xslt;
 use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::Arc};
 
 pub use compile::*;
+pub use exslt::*;
 pub use xslt::{DecimalFormat, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
 
 use crate::{
@@ -70,7 +72,8 @@ use crate::{
     sax::XMLReader,
     tree::{
         Attribute, CDATASection, Comment, Document, Element, Node, NodeType, ProcessingInstruction,
-        Text, TreeBuildHandler, convert::NodeKind, namespace::Namespace, node::NodeSpec,
+        Text, TreeBuildHandler, XMLTreeError, convert::NodeKind, namespace::Namespace,
+        node::NodeSpec,
     },
     uri::URIStr,
     xpath::{function::FunctionLibrary, step::location_step},
@@ -95,12 +98,19 @@ pub enum XPathError {
     UnsupportedNodeType,
     NumberFormatApplicationFailure,
     CompileError(XPathCompileError),
+    TreeError(XMLTreeError),
     InternalError,
 }
 
 impl From<XPathCompileError> for XPathError {
     fn from(value: XPathCompileError) -> Self {
         XPathError::CompileError(value)
+    }
+}
+
+impl From<XMLTreeError> for XPathError {
+    fn from(value: XMLTreeError) -> Self {
+        XPathError::TreeError(value)
     }
 }
 
@@ -265,6 +275,7 @@ impl XPathExpression {
                 | NodeType::Comment
                 | NodeType::Text
                 | NodeType::CDATASection
+                | NodeType::Namespace
         ) {
             return Err(XPathError::UnsupportedNodeType);
         }
@@ -455,7 +466,16 @@ impl XPathExpression {
                 ref name,
                 ref arguments,
             } => {
-                let func = self.context.functions.get(name)?;
+                let func = if let Some((pre, loc)) = name.split_once(':') {
+                    let namespace = self
+                        .context
+                        .namespaces
+                        .get(Some(pre))
+                        .ok_or(XPathError::InvalidNamespacePrefix)?;
+                    self.context.functions.get(Some(namespace), loc)?
+                } else {
+                    self.context.functions.get(None, name)?
+                };
                 let num_args = arguments.len();
                 let arguments = arguments.clone();
                 for arg in arguments {
@@ -1265,16 +1285,19 @@ impl NodeTest {
         match self {
             NodeTest::Any => principal,
             NodeTest::Node => true,
-            NodeTest::AnyLocalName(prefix) => namespace_set
-                .get(Some(prefix))
-                .is_some_and(|ns| Some(ns) == element.namespace_name().as_deref()),
+            NodeTest::AnyLocalName(prefix) => {
+                principal
+                    && namespace_set
+                        .get(Some(prefix))
+                        .is_some_and(|ns| Some(ns) == element.namespace_name().as_deref())
+            }
             NodeTest::QName(qname) => {
+                if !principal {
+                    return false;
+                }
                 if let Some((prefix, local_name)) = qname.split_once(':') {
-                    element
-                        .search_namespace_by_prefix(Some(prefix))
-                        .map(|namespace| namespace.namespace_name())
-                        .as_deref()
-                        .or_else(|| namespace_set.get(Some(prefix)))
+                    namespace_set
+                        .get(Some(prefix))
                         .is_some_and(|namespace_name| {
                             element.namespace_name().as_deref() == Some(namespace_name)
                                 && local_name == element.local_name().as_ref()
@@ -1296,15 +1319,19 @@ impl NodeTest {
         match self {
             NodeTest::Any => principal,
             NodeTest::Node => true,
-            NodeTest::AnyLocalName(local) => local.as_ref() == attribute.local_name().as_ref(),
+            NodeTest::AnyLocalName(prefix) => {
+                principal
+                    && namespace_set
+                        .get(Some(prefix))
+                        .is_some_and(|ns| Some(ns) == attribute.namespace_name().as_deref())
+            }
             NodeTest::QName(qname) => {
+                if !principal {
+                    return false;
+                }
                 if let Some((prefix, local_name)) = qname.split_once(':') {
-                    attribute
-                        .owner_element()
-                        .and_then(|element| element.search_namespace_by_prefix(Some(prefix)))
-                        .map(|namespace| namespace.namespace_name())
-                        .as_deref()
-                        .or_else(|| namespace_set.get(Some(prefix)))
+                    namespace_set
+                        .get(Some(prefix))
                         .is_some_and(|namespace_name| {
                             attribute.namespace_name().as_deref() == Some(namespace_name)
                                 && local_name == attribute.local_name().as_ref()
@@ -1323,7 +1350,7 @@ impl NodeTest {
             NodeTest::Any => principal,
             NodeTest::Node => true,
             NodeTest::QName(name) | NodeTest::AnyLocalName(name) => {
-                name.as_ref() == namespace.prefix().as_deref().unwrap_or_default()
+                principal && name.as_ref() == namespace.prefix().as_deref().unwrap_or_default()
             }
             NodeTest::Comment | NodeTest::ProcessingInstruction(_) | NodeTest::Text => false,
         }
@@ -1332,13 +1359,14 @@ impl NodeTest {
     fn match_processing_instruction(&self, pi: &ProcessingInstruction) -> bool {
         match self {
             NodeTest::Node => true,
-            NodeTest::QName(target) | NodeTest::AnyLocalName(target) => {
-                target.as_ref() == pi.target().as_ref()
-            }
             NodeTest::ProcessingInstruction(literal) => literal
                 .as_deref()
                 .is_none_or(|literal| literal == pi.target().as_ref()),
-            NodeTest::Any | NodeTest::Comment | NodeTest::Text => false,
+            NodeTest::QName(_)
+            | NodeTest::AnyLocalName(_)
+            | NodeTest::Any
+            | NodeTest::Comment
+            | NodeTest::Text => false,
         }
     }
 
@@ -1597,6 +1625,102 @@ mod tests {
             .unwrap()[0]
             .clone();
         assert_eq!(ch2_1.text_content(), "gch3");
+    }
+
+    #[test]
+    fn namespace_context_node_tests() {
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/namespace/namespace33.xml
+        const DOC: &str = r#"<?xml version="1.0"?>
+        <docs>
+          <doc xmlns:ext="http://somebody.elses.extension">
+            <section xmlns:foo="http://foo.com">
+              <inner xmlns:whiz="http://whiz.com/special/page"/>
+            </section>
+          </doc>
+        </docs>"#;
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(DOC, None).unwrap();
+
+        let doc = reader.handler.document;
+        let inner = doc.xpath("//inner[1]").unwrap().as_nodeset().unwrap()[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(&*inner.name(), "inner");
+
+        let ns = inner.xpath("namespace::*").unwrap().as_nodeset().unwrap();
+        assert_eq!(ns.len(), 4);
+        let mut ns = ns
+            .into_iter()
+            .map(|ns| ns.as_namespace().unwrap())
+            .collect::<Vec<_>>();
+        ns.sort_by_key(|ns| ns.namespace_name());
+
+        assert_eq!(&*ns[0].namespace_name(), "http://foo.com");
+        assert_eq!(&*ns[1].namespace_name(), "http://somebody.elses.extension");
+        assert_eq!(&*ns[2].namespace_name(), "http://whiz.com/special/page");
+        assert_eq!(&*ns[3].namespace_name(), XML_XML_NAMESPACE);
+
+        assert_eq!(
+            &*ns[0]
+                .xpath("namespace-uri(.)")
+                .unwrap()
+                .as_string()
+                .unwrap(),
+            ""
+        );
+        assert_eq!(
+            &*ns[0].xpath("string()").unwrap().as_string().unwrap(),
+            "http://foo.com"
+        );
+    }
+
+    #[test]
+    fn attribute_context_node_tests() {
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/axes/axes130.xsl
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/axes/axes130.xml
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/REF_OUT/axes/axes130.out
+        const DOC: &str = r#"<north><center center-attr="here"><south/></center></north>"#;
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(DOC, None).unwrap();
+
+        let doc = reader.handler.document;
+        let att = doc.xpath("//@center-attr").unwrap().as_nodeset().unwrap()[0]
+            .as_attribute()
+            .unwrap();
+        assert_eq!(att.name().as_ref(), "center-attr");
+
+        assert!(
+            !att.xpath("self::node()")
+                .unwrap()
+                .as_nodeset()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            att.xpath("self::*")
+                .unwrap()
+                .as_nodeset()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            att.xpath("self::text()")
+                .unwrap()
+                .as_nodeset()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            att.xpath("self::center-attr")
+                .unwrap()
+                .as_nodeset()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

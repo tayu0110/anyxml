@@ -78,19 +78,19 @@ pub struct KeyDef {
 
 pub(super) fn register_xslt_functions(library: &mut FunctionLibrary) {
     // 12.1 Multiple Source Documents
-    library.register_function("document", document);
+    library.register_function(None, "document", document);
     // 12.2 Keys
-    library.register_function("key", key);
+    library.register_function(None, "key", key);
     // 12.3 Number Formatting
-    library.register_function("format-number", format_number);
+    library.register_function(None, "format-number", format_number);
     // 12.4 Miscellaneous Additional Functions
-    library.register_function("current", current);
-    library.register_function("unparsed-entity-uri", unparsed_entity_uri);
-    library.register_function("generate-id", generate_id);
-    library.register_function("system-property", system_property);
+    library.register_function(None, "current", current);
+    library.register_function(None, "unparsed-entity-uri", unparsed_entity_uri);
+    library.register_function(None, "generate-id", generate_id);
+    library.register_function(None, "system-property", system_property);
     // 15 Fallback
-    library.register_function("element-available", element_available);
-    library.register_function("function-available", function_available);
+    library.register_function(None, "element-available", element_available);
+    library.register_function(None, "function-available", function_available);
 }
 
 /// "document" function.
@@ -492,11 +492,12 @@ fn function_available(
         .pop_object()
         .ok_or(XPathError::IncorrectNumberOfArgument)?
         .as_string()?;
-    if qname.contains(':') {
-        return Ok(false.into());
-    }
-
-    Ok(context.functions.get(&qname).is_ok().into())
+    let ret = if let Some((pre, loc)) = qname.split_once(':') {
+        context.functions.get(Some(pre), loc).is_ok()
+    } else {
+        context.functions.get(None, &qname).is_ok()
+    };
+    Ok(ret.into())
 }
 
 /// Compile `pattern` as a XSLT pattern.
