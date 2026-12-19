@@ -5,7 +5,7 @@ use anyxml::{
     sax::{ParserOption, XMLReader},
     tree::{TreeBuildHandler, convert::NodeKind},
     uri::URIString,
-    xpath::XPathObject,
+    xpath::{XPathObject, compile},
 };
 
 #[test]
@@ -23,13 +23,29 @@ fn xpath_evaluation_tests() -> Result<(), XMLError> {
         let input_file = test_cases.xpath("./input-file[1]")?.as_nodeset()?[0].text_content();
         reader.parse_uri(URIString::parse(input_file.as_str())?, None)?;
         let document = reader.handler.document.clone();
+
+        let namespace = test_cases
+            .xpath("./namespace")?
+            .as_nodeset()?
+            .into_iter()
+            .filter_map(|e| e.as_element())
+            .filter_map(|e| {
+                e.get_attribute("prefix", None)
+                    .zip(e.get_attribute("name", None))
+            })
+            .collect::<Vec<_>>();
+
         for test_case in test_cases.xpath("./test-case")?.as_nodeset()? {
             let xpath = test_case.xpath("./xpath[1]")?.as_nodeset()?[0].text_content();
             let output = test_case.xpath("./output[1]")?.as_nodeset()?[0].text_content();
 
             let mut buf = String::new();
             eprintln!("input_file: {input_file}, xpath: {xpath}");
-            match document.xpath(&xpath).unwrap() {
+            let mut exp = compile(&xpath)?;
+            for (prefix, name) in &namespace {
+                exp.add_namespace(prefix, name)?;
+            }
+            match exp.evaluate(document.clone()).unwrap() {
                 XPathObject::Boolean(boolean) => write!(buf, "{boolean},").unwrap(),
                 XPathObject::Number(number) => write!(buf, "{number},").unwrap(),
                 XPathObject::String(string) => write!(buf, "{string},").unwrap(),
