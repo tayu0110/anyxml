@@ -1674,6 +1674,21 @@ mod tests {
             &*ns[0].xpath("string()").unwrap().as_string().unwrap(),
             "http://foo.com"
         );
+
+        let ns = inner
+            .xpath("namespace::whiz")
+            .unwrap()
+            .as_nodeset()
+            .unwrap();
+        assert_eq!(
+            ns.len(),
+            1,
+            "{:?}",
+            ns.into_iter()
+                .filter_map(|ns| ns.as_namespace())
+                .map(|ns| (ns.namespace_name(), ns.prefix()))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
