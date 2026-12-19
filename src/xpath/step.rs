@@ -156,6 +156,7 @@ pub(super) fn location_step(
                             if namespace_map
                                 .insert(namespace.prefix().unwrap_or_default(), namespace.clone())
                                 .is_none()
+                                && node_test.match_namespace(&namespace, true)
                             {
                                 // According to the XPath data model, we must collect namespace nodes
                                 // whose parent element is the context node (here, `element`).
@@ -178,7 +179,9 @@ pub(super) fn location_step(
                         XML_XML_NAMESPACE.into(),
                         element.clone(),
                     );
-                    node_set.push(new.into());
+                    if node_test.match_namespace(&new, true) {
+                        node_set.push(new.into());
+                    }
                 }
 
                 // Since only explicit declarations are collected,
