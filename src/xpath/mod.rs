@@ -54,6 +54,7 @@
 //! ```
 
 mod compile;
+mod exslt;
 mod function;
 mod ops;
 mod step;
@@ -62,6 +63,7 @@ mod xslt;
 use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::Arc};
 
 pub use compile::*;
+pub use exslt::*;
 pub use xslt::{DecimalFormat, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
 
 use crate::{
@@ -70,7 +72,8 @@ use crate::{
     sax::XMLReader,
     tree::{
         Attribute, CDATASection, Comment, Document, Element, Node, NodeType, ProcessingInstruction,
-        Text, TreeBuildHandler, convert::NodeKind, namespace::Namespace, node::NodeSpec,
+        Text, TreeBuildHandler, XMLTreeError, convert::NodeKind, namespace::Namespace,
+        node::NodeSpec,
     },
     uri::URIStr,
     xpath::{function::FunctionLibrary, step::location_step},
@@ -95,12 +98,19 @@ pub enum XPathError {
     UnsupportedNodeType,
     NumberFormatApplicationFailure,
     CompileError(XPathCompileError),
+    TreeError(XMLTreeError),
     InternalError,
 }
 
 impl From<XPathCompileError> for XPathError {
     fn from(value: XPathCompileError) -> Self {
         XPathError::CompileError(value)
+    }
+}
+
+impl From<XMLTreeError> for XPathError {
+    fn from(value: XMLTreeError) -> Self {
+        XPathError::TreeError(value)
     }
 }
 
@@ -456,7 +466,16 @@ impl XPathExpression {
                 ref name,
                 ref arguments,
             } => {
-                let func = self.context.functions.get(name)?;
+                let func = if let Some((pre, loc)) = name.split_once(':') {
+                    let namespace = self
+                        .context
+                        .namespaces
+                        .get(Some(pre))
+                        .ok_or(XPathError::InvalidNamespacePrefix)?;
+                    self.context.functions.get(Some(namespace), loc)?
+                } else {
+                    self.context.functions.get(None, name)?
+                };
                 let num_args = arguments.len();
                 let arguments = arguments.clone();
                 for arg in arguments {
