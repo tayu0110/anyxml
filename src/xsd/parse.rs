@@ -6985,11 +6985,11 @@ enum Scope {
 
 #[derive(Debug, Default)]
 pub(super) struct AttributeDeclaration {
-    name: Arc<str>,
-    target_namespace: Option<Arc<str>>,
-    type_definition: (Option<Arc<str>>, Arc<str>),
+    pub(super) name: Arc<str>,
+    pub(super) target_namespace: Option<Arc<str>>,
+    pub(super) type_definition: (Option<Arc<str>>, Arc<str>),
     scope: Option<Scope>,
-    value_constraint: Option<ValueConstraint>,
+    pub(super) value_constraint: Option<ValueConstraint>,
     // used for parsing default value constraint.
     ns_context: NamespaceStack,
 }
@@ -7006,17 +7006,17 @@ impl AttributeDeclaration {
 
 #[derive(Debug, Default)]
 pub(super) struct ElementDeclaration {
-    name: Arc<str>,
-    target_namespace: Option<Arc<str>>,
-    type_definition: (Option<Arc<str>>, Arc<str>),
+    pub(super) name: Arc<str>,
+    pub(super) target_namespace: Option<Arc<str>>,
+    pub(super) type_definition: (Option<Arc<str>>, Arc<str>),
     scope: Option<Scope>,
-    value_constraint: Option<ValueConstraint>,
-    nillable: bool,
-    idc_definitions: Vec<IDCDefinition>,
-    substitution_group_affiliation: Option<(Option<Arc<str>>, Arc<str>)>,
-    substitution_group_exclusions: FinalSet,
-    disallowed_substitutions: BlockSet,
-    r#abstract: bool,
+    pub(super) value_constraint: Option<ValueConstraint>,
+    pub(super) nillable: bool,
+    pub(super) idc_definitions: Vec<IDCDefinition>,
+    pub(super) substitution_group_affiliation: Option<(Option<Arc<str>>, Arc<str>)>,
+    pub(super) substitution_group_exclusions: FinalSet,
+    pub(super) disallowed_substitutions: BlockSet,
+    pub(super) r#abstract: bool,
     // used for parsing default value constraint.
     ns_context: NamespaceStack,
 }
@@ -7122,7 +7122,7 @@ enum DerivationMethod {
 }
 
 #[derive(Debug, Clone, Default)]
-enum ContentType {
+pub(super) enum ContentType {
     #[default]
     Empty,
     /// The reference to the simple type that constrains the content text.
@@ -7144,10 +7144,10 @@ pub(super) struct ComplexTypeDefinition {
     derivation_method: DerivationMethod,
     r#final: FinalSet,
     r#abstract: bool,
-    attribute_uses: Vec<AttributeUse>,
+    pub(super) attribute_uses: Vec<AttributeUse>,
     attribute_group_refs: Vec<(Option<Arc<str>>, Arc<str>)>,
-    attribute_wildcard: Option<Wildcard>,
-    content_type: ContentType,
+    pub(super) attribute_wildcard: Option<Wildcard>,
+    pub(super) content_type: ContentType,
     prohibited_substitutions: BlockSet,
 }
 
@@ -7202,13 +7202,13 @@ pub(super) static XSD_ANY_TYPE: LazyLock<Arc<ComplexTypeDefinition>> = LazyLock:
 });
 
 #[derive(Debug, Clone)]
-enum ValueConstraint {
+pub(super) enum ValueConstraint {
     Default(Arc<str>),
     Fixed(Arc<str>),
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Occurrence {
+pub(super) enum Occurrence {
     Optional,
     Prohibited,
     Required,
@@ -7225,9 +7225,9 @@ enum QualificationForm {
 pub(super) struct AttributeUse {
     // Although the component is defined as having a Boolean value,
     // it is treated as an enumeration to accommodate the "prohibited" value.
-    required: Occurrence,
-    attribute_declaration: (Option<Arc<str>>, Arc<str>),
-    value_constraint: Option<ValueConstraint>,
+    pub(super) required: Occurrence,
+    pub(super) attribute_declaration: (Option<Arc<str>>, Arc<str>),
+    pub(super) value_constraint: Option<ValueConstraint>,
 }
 
 impl AttributeUse {
@@ -7268,7 +7268,7 @@ pub(super) struct ModelGroupDefinition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-enum Compositor {
+pub(super) enum Compositor {
     #[default]
     All,
     Choice,
@@ -7276,9 +7276,9 @@ enum Compositor {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ModelGroup {
-    compositor: Compositor,
-    particles: Vec<Particle>,
+pub(super) struct ModelGroup {
+    pub(super) compositor: Compositor,
+    pub(super) particles: Vec<Particle>,
 }
 
 impl ModelGroup {
@@ -7335,7 +7335,7 @@ impl ModelGroup {
 }
 
 #[derive(Debug, Clone)]
-enum Term {
+pub(super) enum Term {
     ModelGroup(ModelGroup),
     // Only <group> can store references to model group definitions.
     ModelGroupRef(Option<Arc<str>>, Arc<str>),
@@ -7351,13 +7351,13 @@ impl Default for Term {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Particle {
-    min_occurs: usize,
-    max_occurs: usize,
-    term: Term,
+    pub(super) min_occurs: usize,
+    pub(super) max_occurs: usize,
+    pub(super) term: Term,
 }
 
 impl Particle {
-    fn model_group<'a>(&'a self, schema: &'a Schema) -> Option<&'a ModelGroup> {
+    pub(super) fn model_group<'a>(&'a self, schema: &'a Schema) -> Option<&'a ModelGroup> {
         match &self.term {
             Term::ModelGroup(mg) => Some(mg),
             Term::ModelGroupRef(ns, name) => {
@@ -7829,7 +7829,7 @@ impl Particle {
         internal(self, true, base, true, schema).is_some_and(|f| f)
     }
 
-    fn effective_children<'a>(&'a self, schema: &'a Schema) -> EffectiveChildren<'a> {
+    pub(super) fn effective_children<'a>(&'a self, schema: &'a Schema) -> EffectiveChildren<'a> {
         EffectiveChildren {
             schema,
             stack: vec![(0, self)],
@@ -7845,7 +7845,7 @@ impl Particle {
     }
 }
 
-struct EffectiveChildren<'a> {
+pub(super) struct EffectiveChildren<'a> {
     schema: &'a Schema,
     stack: Vec<(usize, &'a Particle)>,
     /// If the <choice> that groups the expanded substitution groups is pointless,
@@ -7858,7 +7858,7 @@ impl<'a> EffectiveChildren<'a> {
     ///
     /// # Reference
     /// - [cos-particle-restrict](https://www.w3.org/TR/xmlschema-1/#cos-particle-restrict)
-    fn next<'b>(&'b mut self) -> Option<ParticleRef<'a>> {
+    pub(super) fn next<'b>(&'b mut self) -> Option<ParticleRef<'a>> {
         if let Some(pt) = self.particles.pop() {
             return Some(ParticleRef::Owned(pt));
         }
@@ -8109,7 +8109,7 @@ fn expand_substitution_group(
     }
 }
 
-enum ParticleRef<'a> {
+pub(super) enum ParticleRef<'a> {
     Borrowed(&'a Particle),
     Owned(Particle),
 }
@@ -8123,24 +8123,24 @@ impl AsRef<Particle> for ParticleRef<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-enum ProcessContent {
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Eq, Hash)]
+pub(super) enum ProcessContent {
     Skip = 1,
     Lax = 2,
     Strict = 3,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum NamespaceConstraint {
     Any,
     Not(Option<Arc<str>>),
     List(Vec<Option<Arc<str>>>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Wildcard {
     ns_constraint: NamespaceConstraint,
-    process_contents: ProcessContent,
+    pub(super) process_contents: ProcessContent,
 }
 
 impl Wildcard {
@@ -8314,7 +8314,7 @@ impl Wildcard {
 
     /// # Reference
     /// - [cvc-wildcard-namespace](https://www.w3.org/TR/xmlschema-1/#cvc-wildcard-namespace)
-    fn is_match(&self, namespace_name: Option<&str>) -> bool {
+    pub(super) fn is_match(&self, namespace_name: Option<&str>) -> bool {
         match &self.ns_constraint {
             NamespaceConstraint::Any => true, // clause 1
             NamespaceConstraint::Not(ns) => {
@@ -8340,7 +8340,7 @@ enum IDCCategory {
 }
 
 #[derive(Debug, Default)]
-struct IDCDefinition {
+pub(super) struct IDCDefinition {
     name: Arc<str>,
     target_namespace: Option<Arc<str>>,
     idc_category: IDCCategory,

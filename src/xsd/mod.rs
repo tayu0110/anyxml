@@ -33,6 +33,7 @@
 //! - [XML Schema Part 0: Primer Second Edition W3C Recommendation 28 October 2004](https://www.w3.org/TR/xmlschema-0/)
 //! - [XML Schema Part 1: Structures Second Edition W3C Recommendation 28 October 2004](https://www.w3.org/TR/xmlschema-1/)
 //! - [XML Schema Part 2: Datatypes Second Edition W3C Recommendation 28 October 2004](https://www.w3.org/TR/xmlschema-2/)
+mod grammar;
 mod parse;
 mod typedef;
 mod validate;

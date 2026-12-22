@@ -146,6 +146,11 @@ impl Attributes {
         self.attributes.iter()
     }
 
+    /// Generate attribute mutable iterator.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Attribute> {
+        self.attributes.iter_mut()
+    }
+
     #[allow(clippy::result_large_err)]
     pub(crate) fn push(&mut self, attribute: Attribute) -> Result<usize, (Attribute, XMLError)> {
         let index = self.attributes.len();
@@ -192,5 +197,14 @@ impl<'a> IntoIterator for &'a Attributes {
 
     fn into_iter(self) -> Self::IntoIter {
         self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Attributes {
+    type IntoIter = std::slice::IterMut<'a, Attribute>;
+    type Item = &'a mut Attribute;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
     }
 }
