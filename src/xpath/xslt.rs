@@ -1385,6 +1385,8 @@ mod tests {
         assert_eq!(&*ret, "_42,857.1");
         let ret = execute!("format-number(-73816.9,'###,###.###')");
         assert_eq!(&*ret, "-73,816.9");
+        let ret = execute!("format-number('', '#.##')");
+        assert_eq!(&*ret, "NaN");
 
         // The expected behavior of this test is questionable.
         // Neither the JDK specification nor the XSLT specification mentions how the system
@@ -1480,6 +1482,14 @@ mod tests {
         assert_eq!(&*ret, "012.345,67");
         let ret = execute!("format-number(-98765.4321,'##0.000,000')", decimal_separator: ',', grouping_separator: '.');
         assert_eq!(&*ret, "-98.765,432");
+
+        let mut expr = compile("format-number($empty, '#.##')").unwrap();
+        expr.xslt_context()
+            .fmts
+            .insert(Default::default(), DecimalFormat::default());
+        expr.add_variable("empty", XPathNodeSet::default().into());
+        let ret = expr.evaluate(Document::new()).unwrap();
+        assert_eq!(ret.as_string().unwrap().as_ref(), "NaN");
     }
 
     #[test]
