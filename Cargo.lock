@@ -120,7 +120,7 @@ version = "0.1.2"
 
 [[package]]
 name = "anyxml-encoding"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "anyxml-mediatype"
