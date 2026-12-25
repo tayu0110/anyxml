@@ -62,15 +62,10 @@ impl XPathObject {
             }
             (XPathObject::NodeSet(left), XPathObject::Boolean(right))
             | (XPathObject::Boolean(right), XPathObject::NodeSet(left)) => {
-                for node in &left {
-                    let mut node_set = XPathNodeSet::default();
-                    node_set.push(node);
-                    let object = XPathObject::from(node_set);
-                    if object.as_boolean().is_ok_and(|num| (num == right) != neg) {
-                        return Ok(true.into());
-                    }
-                }
-                Ok(false.into())
+                let eq = XPathObject::NodeSet(left)
+                    .as_boolean()
+                    .is_ok_and(|f| f == right);
+                Ok((eq != neg).into())
             }
             (XPathObject::Number(left), XPathObject::Number(right)) => {
                 Ok(((left == right) != neg).into())
@@ -184,5 +179,35 @@ impl XPathObject {
             return Err(XPathError::IncorrectOperandType);
         };
         Ok(left.union(&right).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{tree::Document, xpath::compile};
+
+    use super::*;
+
+    #[test]
+    fn boolean_equality_tests() {
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/boolean/boolean86.xsl
+        // resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/REF_OUT/boolean/boolean86.out
+        macro_rules! test {
+            ($xpath:expr, $f:literal) => {
+                let mut expr = compile($xpath).unwrap();
+                expr.add_variable("x", XPathNodeSet::default().into());
+                let doc = Document::new();
+                let ret = expr.evaluate(doc).unwrap().as_boolean().unwrap();
+                assert!(ret == $f);
+            };
+        }
+        test!("$x=true()", false);
+        test!("not($x=true())", true);
+        test!("$x!=true()", true);
+        test!("not($x!=true())", false);
+        test!("true()=$x", false);
+        test!("not(true()=$x)", true);
+        test!("true()!=$x", true);
+        test!("not(true()!=$x)", false);
     }
 }
