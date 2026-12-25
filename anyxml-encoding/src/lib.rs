@@ -45,16 +45,7 @@ pub use ucs4::*;
 pub use us_ascii::*;
 pub use utf8::*;
 pub use utf16::*;
-
-use crate::wincp::{
-    WINDOWS874_NAME, WINDOWS1250_NAME, WINDOWS1251_NAME, WINDOWS1252_NAME, WINDOWS1253_NAME,
-    WINDOWS1254_NAME, WINDOWS1255_NAME, WINDOWS1256_NAME, WINDOWS1257_NAME, WINDOWS1258_NAME,
-    Windows874Decoder, Windows874Encoder, Windows1250Decoder, Windows1250Encoder,
-    Windows1251Decoder, Windows1251Encoder, Windows1252Decoder, Windows1252Encoder,
-    Windows1253Decoder, Windows1253Encoder, Windows1254Decoder, Windows1254Encoder,
-    Windows1255Decoder, Windows1255Encoder, Windows1256Decoder, Windows1256Encoder,
-    Windows1257Decoder, Windows1257Encoder, Windows1258Decoder, Windows1258Encoder,
-};
+pub use wincp::*;
 
 /// Encode error.
 #[derive(Debug, Clone)]
@@ -143,44 +134,44 @@ pub const DEFAULT_SUPPORTED_ENCODINGS: &[&str] = {
         EUCJP_NAME,
         EUCKR_NAME,
         GB2312_NAME,
-        IBM037,
-        IBM1026,
-        IBM273,
-        IBM274,
-        IBM275,
-        IBM277,
-        IBM278,
-        IBM280,
-        IBM284,
-        IBM285,
-        IBM290,
-        IBM297,
-        IBM420,
-        IBM423,
-        IBM424,
-        IBM437,
-        IBM500,
-        IBM850,
-        IBM851,
-        IBM852,
-        IBM855,
-        IBM857,
-        IBM860,
-        IBM861,
-        IBM862,
-        IBM863,
-        IBM864,
-        IBM865,
-        IBM868,
-        IBM869,
-        IBM870,
-        IBM871,
-        IBM880,
-        IBM891,
-        IBM903,
-        IBM904,
-        IBM905,
-        IBM918,
+        IBM037_NAME,
+        IBM1026_NAME,
+        IBM273_NAME,
+        IBM274_NAME,
+        IBM275_NAME,
+        IBM277_NAME,
+        IBM278_NAME,
+        IBM280_NAME,
+        IBM284_NAME,
+        IBM285_NAME,
+        IBM290_NAME,
+        IBM297_NAME,
+        IBM420_NAME,
+        IBM423_NAME,
+        IBM424_NAME,
+        IBM437_NAME,
+        IBM500_NAME,
+        IBM850_NAME,
+        IBM851_NAME,
+        IBM852_NAME,
+        IBM855_NAME,
+        IBM857_NAME,
+        IBM860_NAME,
+        IBM861_NAME,
+        IBM862_NAME,
+        IBM863_NAME,
+        IBM864_NAME,
+        IBM865_NAME,
+        IBM868_NAME,
+        IBM869_NAME,
+        IBM870_NAME,
+        IBM871_NAME,
+        IBM880_NAME,
+        IBM891_NAME,
+        IBM903_NAME,
+        IBM904_NAME,
+        IBM905_NAME,
+        IBM918_NAME,
         ISO_2022_JP_NAME,
         ISO_8859_10_NAME,
         ISO_8859_13_NAME,
@@ -344,86 +335,86 @@ pub static ENCODING_ALIASES: LazyLock<RwLock<BTreeMap<Cow<'static, str>, &'stati
             ("IBM367".into(), US_ASCII_NAME),
             ("CP367".into(), US_ASCII_NAME),
             ("ASCII".into(), US_ASCII_NAME),
-            ("CP037".into(), IBM037),
-            ("EBCDIC-CP-US".into(), IBM037),
-            ("EBCDIC-CP-CA".into(), IBM037),
-            ("EBCDIC-CP-WT".into(), IBM037),
-            ("EBCDIC-CP-NL".into(), IBM037),
-            ("CP273".into(), IBM273),
-            ("EBCDIC-BE".into(), IBM274),
-            ("CP274".into(), IBM274),
-            ("EBCDIC-BR".into(), IBM275),
-            ("CP275".into(), IBM275),
-            ("EBCDIC-CP-DK".into(), IBM277),
-            ("EBCDIC-CP-NO".into(), IBM277),
-            ("CP278".into(), IBM278),
-            ("EBCDIC-CP-FI".into(), IBM278),
-            ("EBCDIC-CP-SE".into(), IBM278),
-            ("CP280".into(), IBM280),
-            ("EBCDIC-CP-IT".into(), IBM280),
-            ("CP284".into(), IBM284),
-            ("EBCDIC-CP-ES".into(), IBM284),
-            ("CP285".into(), IBM285),
-            ("EBCDIC-CP-GB".into(), IBM285),
-            ("CP290".into(), IBM290),
-            ("EBCDIC-JP-KANA".into(), IBM290),
-            ("CP297".into(), IBM297),
-            ("EBCDIC-CP-FR".into(), IBM297),
-            ("CP420".into(), IBM420),
-            ("EBCDIC-CP-AR1".into(), IBM420),
-            ("CP423".into(), IBM423),
-            ("EBCDIC-CP-GR".into(), IBM423),
-            ("CP424".into(), IBM424),
-            ("EBCDIC-CP-HE".into(), IBM424),
-            ("CP437".into(), IBM437),
-            ("437".into(), IBM437),
-            ("PC8CODEPAGE437".into(), IBM437),
-            ("CP500".into(), IBM500),
-            ("EBCDIC-CP-BE".into(), IBM500),
-            ("EBCDIC-CP-CH".into(), IBM500),
-            ("CP851".into(), IBM851),
-            ("851".into(), IBM851),
-            ("CP852".into(), IBM852),
-            ("852".into(), IBM852),
-            ("PCP852".into(), IBM852),
-            ("CP855".into(), IBM855),
-            ("855".into(), IBM855),
-            ("CP857".into(), IBM857),
-            ("857".into(), IBM857),
-            ("CP860".into(), IBM860),
-            ("860".into(), IBM860),
-            ("CP861".into(), IBM861),
-            ("861".into(), IBM861),
-            ("CP-IS".into(), IBM861),
-            ("CP863".into(), IBM863),
-            ("863".into(), IBM863),
-            ("CP864".into(), IBM864),
-            ("CP865".into(), IBM865),
-            ("865".into(), IBM865),
-            ("CP868".into(), IBM868),
-            ("CP-AR".into(), IBM868),
-            ("CP869".into(), IBM869),
-            ("869".into(), IBM869),
-            ("CP-GR".into(), IBM869),
-            ("CP870".into(), IBM870),
-            ("EBCDIC-CP-ROECE".into(), IBM870),
-            ("EBCDIC-CP-YU".into(), IBM870),
-            ("CP871".into(), IBM871),
-            ("EBCDIC-CP-IS".into(), IBM871),
-            ("CP880".into(), IBM880),
-            ("EBCDIC-CYRILLIC".into(), IBM880),
-            ("CP891".into(), IBM891),
-            ("CP903".into(), IBM903),
-            ("CP904".into(), IBM904),
-            ("904".into(), IBM904),
+            ("CP037".into(), IBM037_NAME),
+            ("EBCDIC-CP-US".into(), IBM037_NAME),
+            ("EBCDIC-CP-CA".into(), IBM037_NAME),
+            ("EBCDIC-CP-WT".into(), IBM037_NAME),
+            ("EBCDIC-CP-NL".into(), IBM037_NAME),
+            ("CP273".into(), IBM273_NAME),
+            ("EBCDIC-BE".into(), IBM274_NAME),
+            ("CP274".into(), IBM274_NAME),
+            ("EBCDIC-BR".into(), IBM275_NAME),
+            ("CP275".into(), IBM275_NAME),
+            ("EBCDIC-CP-DK".into(), IBM277_NAME),
+            ("EBCDIC-CP-NO".into(), IBM277_NAME),
+            ("CP278".into(), IBM278_NAME),
+            ("EBCDIC-CP-FI".into(), IBM278_NAME),
+            ("EBCDIC-CP-SE".into(), IBM278_NAME),
+            ("CP280".into(), IBM280_NAME),
+            ("EBCDIC-CP-IT".into(), IBM280_NAME),
+            ("CP284".into(), IBM284_NAME),
+            ("EBCDIC-CP-ES".into(), IBM284_NAME),
+            ("CP285".into(), IBM285_NAME),
+            ("EBCDIC-CP-GB".into(), IBM285_NAME),
+            ("CP290".into(), IBM290_NAME),
+            ("EBCDIC-JP-KANA".into(), IBM290_NAME),
+            ("CP297".into(), IBM297_NAME),
+            ("EBCDIC-CP-FR".into(), IBM297_NAME),
+            ("CP420".into(), IBM420_NAME),
+            ("EBCDIC-CP-AR1".into(), IBM420_NAME),
+            ("CP423".into(), IBM423_NAME),
+            ("EBCDIC-CP-GR".into(), IBM423_NAME),
+            ("CP424".into(), IBM424_NAME),
+            ("EBCDIC-CP-HE".into(), IBM424_NAME),
+            ("CP437".into(), IBM437_NAME),
+            ("437".into(), IBM437_NAME),
+            ("PC8CODEPAGE437".into(), IBM437_NAME),
+            ("CP500".into(), IBM500_NAME),
+            ("EBCDIC-CP-BE".into(), IBM500_NAME),
+            ("EBCDIC-CP-CH".into(), IBM500_NAME),
+            ("CP851".into(), IBM851_NAME),
+            ("851".into(), IBM851_NAME),
+            ("CP852".into(), IBM852_NAME),
+            ("852".into(), IBM852_NAME),
+            ("PCP852".into(), IBM852_NAME),
+            ("CP855".into(), IBM855_NAME),
+            ("855".into(), IBM855_NAME),
+            ("CP857".into(), IBM857_NAME),
+            ("857".into(), IBM857_NAME),
+            ("CP860".into(), IBM860_NAME),
+            ("860".into(), IBM860_NAME),
+            ("CP861".into(), IBM861_NAME),
+            ("861".into(), IBM861_NAME),
+            ("CP-IS".into(), IBM861_NAME),
+            ("CP863".into(), IBM863_NAME),
+            ("863".into(), IBM863_NAME),
+            ("CP864".into(), IBM864_NAME),
+            ("CP865".into(), IBM865_NAME),
+            ("865".into(), IBM865_NAME),
+            ("CP868".into(), IBM868_NAME),
+            ("CP-AR".into(), IBM868_NAME),
+            ("CP869".into(), IBM869_NAME),
+            ("869".into(), IBM869_NAME),
+            ("CP-GR".into(), IBM869_NAME),
+            ("CP870".into(), IBM870_NAME),
+            ("EBCDIC-CP-ROECE".into(), IBM870_NAME),
+            ("EBCDIC-CP-YU".into(), IBM870_NAME),
+            ("CP871".into(), IBM871_NAME),
+            ("EBCDIC-CP-IS".into(), IBM871_NAME),
+            ("CP880".into(), IBM880_NAME),
+            ("EBCDIC-CYRILLIC".into(), IBM880_NAME),
+            ("CP891".into(), IBM891_NAME),
+            ("CP903".into(), IBM903_NAME),
+            ("CP904".into(), IBM904_NAME),
+            ("904".into(), IBM904_NAME),
             // is this correct ????
             // But since it really says "IBBM", I'll just list it for now...
-            ("IBBM904".into(), IBM904),
-            ("CP905".into(), IBM905),
-            ("EBCDIC-CP-TR".into(), IBM905),
-            ("CP918".into(), IBM918),
-            ("EBCDIC-CP-AR2".into(), IBM918),
-            ("CP1026".into(), IBM1026),
+            ("IBBM904".into(), IBM904_NAME),
+            ("CP905".into(), IBM905_NAME),
+            ("EBCDIC-CP-TR".into(), IBM905_NAME),
+            ("CP918".into(), IBM918_NAME),
+            ("EBCDIC-CP-AR2".into(), IBM918_NAME),
+            ("CP1026".into(), IBM1026_NAME),
             ("EUCPKDFMTJAPANESE".into(), EUCJP_NAME),
             ("EUCKR".into(), EUCKR_NAME),
             ("ISO2022JP".into(), ISO_2022_JP_NAME),
@@ -507,44 +498,44 @@ pub static ENCODER_TABLE: LazyLock<RwLock<BTreeMap<&'static str, EncoderFactory>
         map.insert(UTF32LE_NAME, || Box::new(UTF32LEEncoder));
         map.insert(SHIFT_JIS_NAME, || Box::new(ShiftJISEncoder));
         map.insert(US_ASCII_NAME, || Box::new(USASCIIEncoder));
-        map.insert(IBM037, || Box::new(IBM037Encoder));
-        map.insert(IBM273, || Box::new(IBM273Encoder));
-        map.insert(IBM274, || Box::new(IBM274Encoder));
-        map.insert(IBM275, || Box::new(IBM275Encoder));
-        map.insert(IBM277, || Box::new(IBM277Encoder));
-        map.insert(IBM278, || Box::new(IBM278Encoder));
-        map.insert(IBM280, || Box::new(IBM280Encoder));
-        map.insert(IBM284, || Box::new(IBM284Encoder));
-        map.insert(IBM285, || Box::new(IBM285Encoder));
-        map.insert(IBM290, || Box::new(IBM290Encoder));
-        map.insert(IBM297, || Box::new(IBM297Encoder));
-        map.insert(IBM420, || Box::new(IBM420Encoder));
-        map.insert(IBM423, || Box::new(IBM423Encoder));
-        map.insert(IBM424, || Box::new(IBM424Encoder));
-        map.insert(IBM437, || Box::new(IBM437Encoder));
-        map.insert(IBM500, || Box::new(IBM500Encoder));
-        map.insert(IBM850, || Box::new(IBM850Encoder));
-        map.insert(IBM851, || Box::new(IBM851Encoder));
-        map.insert(IBM852, || Box::new(IBM852Encoder));
-        map.insert(IBM855, || Box::new(IBM855Encoder));
-        map.insert(IBM857, || Box::new(IBM857Encoder));
-        map.insert(IBM860, || Box::new(IBM860Encoder));
-        map.insert(IBM861, || Box::new(IBM861Encoder));
-        map.insert(IBM862, || Box::new(IBM862Encoder));
-        map.insert(IBM863, || Box::new(IBM863Encoder));
-        map.insert(IBM864, || Box::new(IBM864Encoder));
-        map.insert(IBM865, || Box::new(IBM865Encoder));
-        map.insert(IBM868, || Box::new(IBM868Encoder));
-        map.insert(IBM869, || Box::new(IBM869Encoder));
-        map.insert(IBM870, || Box::new(IBM870Encoder));
-        map.insert(IBM871, || Box::new(IBM871Encoder));
-        map.insert(IBM880, || Box::new(IBM880Encoder));
-        map.insert(IBM891, || Box::new(IBM891Encoder));
-        map.insert(IBM903, || Box::new(IBM903Encoder));
-        map.insert(IBM904, || Box::new(IBM904Encoder));
-        map.insert(IBM905, || Box::new(IBM905Encoder));
-        map.insert(IBM918, || Box::new(IBM918Encoder));
-        map.insert(IBM1026, || Box::new(IBM1026Encoder));
+        map.insert(IBM037_NAME, || Box::new(IBM037Encoder));
+        map.insert(IBM273_NAME, || Box::new(IBM273Encoder));
+        map.insert(IBM274_NAME, || Box::new(IBM274Encoder));
+        map.insert(IBM275_NAME, || Box::new(IBM275Encoder));
+        map.insert(IBM277_NAME, || Box::new(IBM277Encoder));
+        map.insert(IBM278_NAME, || Box::new(IBM278Encoder));
+        map.insert(IBM280_NAME, || Box::new(IBM280Encoder));
+        map.insert(IBM284_NAME, || Box::new(IBM284Encoder));
+        map.insert(IBM285_NAME, || Box::new(IBM285Encoder));
+        map.insert(IBM290_NAME, || Box::new(IBM290Encoder));
+        map.insert(IBM297_NAME, || Box::new(IBM297Encoder));
+        map.insert(IBM420_NAME, || Box::new(IBM420Encoder));
+        map.insert(IBM423_NAME, || Box::new(IBM423Encoder));
+        map.insert(IBM424_NAME, || Box::new(IBM424Encoder));
+        map.insert(IBM437_NAME, || Box::new(IBM437Encoder));
+        map.insert(IBM500_NAME, || Box::new(IBM500Encoder));
+        map.insert(IBM850_NAME, || Box::new(IBM850Encoder));
+        map.insert(IBM851_NAME, || Box::new(IBM851Encoder));
+        map.insert(IBM852_NAME, || Box::new(IBM852Encoder));
+        map.insert(IBM855_NAME, || Box::new(IBM855Encoder));
+        map.insert(IBM857_NAME, || Box::new(IBM857Encoder));
+        map.insert(IBM860_NAME, || Box::new(IBM860Encoder));
+        map.insert(IBM861_NAME, || Box::new(IBM861Encoder));
+        map.insert(IBM862_NAME, || Box::new(IBM862Encoder));
+        map.insert(IBM863_NAME, || Box::new(IBM863Encoder));
+        map.insert(IBM864_NAME, || Box::new(IBM864Encoder));
+        map.insert(IBM865_NAME, || Box::new(IBM865Encoder));
+        map.insert(IBM868_NAME, || Box::new(IBM868Encoder));
+        map.insert(IBM869_NAME, || Box::new(IBM869Encoder));
+        map.insert(IBM870_NAME, || Box::new(IBM870Encoder));
+        map.insert(IBM871_NAME, || Box::new(IBM871Encoder));
+        map.insert(IBM880_NAME, || Box::new(IBM880Encoder));
+        map.insert(IBM891_NAME, || Box::new(IBM891Encoder));
+        map.insert(IBM903_NAME, || Box::new(IBM903Encoder));
+        map.insert(IBM904_NAME, || Box::new(IBM904Encoder));
+        map.insert(IBM905_NAME, || Box::new(IBM905Encoder));
+        map.insert(IBM918_NAME, || Box::new(IBM918Encoder));
+        map.insert(IBM1026_NAME, || Box::new(IBM1026Encoder));
         map.insert(EUCJP_NAME, eucjp_encoder_factory);
         map.insert(EUCKR_NAME, euckr_encoder_factory);
         map.insert(BIG5_NAME, || Box::new(Big5Encoder));
@@ -616,44 +607,44 @@ pub static DECODER_TABLE: LazyLock<RwLock<BTreeMap<&'static str, DecoderFactory>
         map.insert(UTF32LE_NAME, || Box::new(UTF32LEDecoder));
         map.insert(SHIFT_JIS_NAME, || Box::new(ShiftJISDecoder));
         map.insert(US_ASCII_NAME, || Box::new(USASCIIDecoder));
-        map.insert(IBM037, || Box::new(IBM037Decoder));
-        map.insert(IBM273, || Box::new(IBM273Decoder));
-        map.insert(IBM274, || Box::new(IBM274Decoder));
-        map.insert(IBM275, || Box::new(IBM275Decoder));
-        map.insert(IBM277, || Box::new(IBM277Decoder));
-        map.insert(IBM278, || Box::new(IBM278Decoder));
-        map.insert(IBM280, || Box::new(IBM280Decoder));
-        map.insert(IBM284, || Box::new(IBM284Decoder));
-        map.insert(IBM285, || Box::new(IBM285Decoder));
-        map.insert(IBM290, || Box::new(IBM290Decoder));
-        map.insert(IBM297, || Box::new(IBM297Decoder));
-        map.insert(IBM420, || Box::new(IBM420Decoder));
-        map.insert(IBM423, || Box::new(IBM423Decoder));
-        map.insert(IBM424, || Box::new(IBM424Decoder));
-        map.insert(IBM437, || Box::new(IBM437Decoder));
-        map.insert(IBM500, || Box::new(IBM500Decoder));
-        map.insert(IBM850, || Box::new(IBM850Decoder));
-        map.insert(IBM851, || Box::new(IBM851Decoder));
-        map.insert(IBM852, || Box::new(IBM852Decoder));
-        map.insert(IBM855, || Box::new(IBM855Decoder));
-        map.insert(IBM857, || Box::new(IBM857Decoder));
-        map.insert(IBM860, || Box::new(IBM860Decoder));
-        map.insert(IBM861, || Box::new(IBM861Decoder));
-        map.insert(IBM862, || Box::new(IBM862Decoder));
-        map.insert(IBM863, || Box::new(IBM863Decoder));
-        map.insert(IBM864, || Box::new(IBM864Decoder));
-        map.insert(IBM865, || Box::new(IBM865Decoder));
-        map.insert(IBM868, || Box::new(IBM868Decoder));
-        map.insert(IBM869, || Box::new(IBM869Decoder));
-        map.insert(IBM870, || Box::new(IBM870Decoder));
-        map.insert(IBM871, || Box::new(IBM871Decoder));
-        map.insert(IBM880, || Box::new(IBM880Decoder));
-        map.insert(IBM891, || Box::new(IBM891Decoder));
-        map.insert(IBM903, || Box::new(IBM903Decoder));
-        map.insert(IBM904, || Box::new(IBM904Decoder));
-        map.insert(IBM905, || Box::new(IBM905Decoder));
-        map.insert(IBM918, || Box::new(IBM918Decoder));
-        map.insert(IBM1026, || Box::new(IBM1026Decoder));
+        map.insert(IBM037_NAME, || Box::new(IBM037Decoder));
+        map.insert(IBM273_NAME, || Box::new(IBM273Decoder));
+        map.insert(IBM274_NAME, || Box::new(IBM274Decoder));
+        map.insert(IBM275_NAME, || Box::new(IBM275Decoder));
+        map.insert(IBM277_NAME, || Box::new(IBM277Decoder));
+        map.insert(IBM278_NAME, || Box::new(IBM278Decoder));
+        map.insert(IBM280_NAME, || Box::new(IBM280Decoder));
+        map.insert(IBM284_NAME, || Box::new(IBM284Decoder));
+        map.insert(IBM285_NAME, || Box::new(IBM285Decoder));
+        map.insert(IBM290_NAME, || Box::new(IBM290Decoder));
+        map.insert(IBM297_NAME, || Box::new(IBM297Decoder));
+        map.insert(IBM420_NAME, || Box::new(IBM420Decoder));
+        map.insert(IBM423_NAME, || Box::new(IBM423Decoder));
+        map.insert(IBM424_NAME, || Box::new(IBM424Decoder));
+        map.insert(IBM437_NAME, || Box::new(IBM437Decoder));
+        map.insert(IBM500_NAME, || Box::new(IBM500Decoder));
+        map.insert(IBM850_NAME, || Box::new(IBM850Decoder));
+        map.insert(IBM851_NAME, || Box::new(IBM851Decoder));
+        map.insert(IBM852_NAME, || Box::new(IBM852Decoder));
+        map.insert(IBM855_NAME, || Box::new(IBM855Decoder));
+        map.insert(IBM857_NAME, || Box::new(IBM857Decoder));
+        map.insert(IBM860_NAME, || Box::new(IBM860Decoder));
+        map.insert(IBM861_NAME, || Box::new(IBM861Decoder));
+        map.insert(IBM862_NAME, || Box::new(IBM862Decoder));
+        map.insert(IBM863_NAME, || Box::new(IBM863Decoder));
+        map.insert(IBM864_NAME, || Box::new(IBM864Decoder));
+        map.insert(IBM865_NAME, || Box::new(IBM865Decoder));
+        map.insert(IBM868_NAME, || Box::new(IBM868Decoder));
+        map.insert(IBM869_NAME, || Box::new(IBM869Decoder));
+        map.insert(IBM870_NAME, || Box::new(IBM870Decoder));
+        map.insert(IBM871_NAME, || Box::new(IBM871Decoder));
+        map.insert(IBM880_NAME, || Box::new(IBM880Decoder));
+        map.insert(IBM891_NAME, || Box::new(IBM891Decoder));
+        map.insert(IBM903_NAME, || Box::new(IBM903Decoder));
+        map.insert(IBM904_NAME, || Box::new(IBM904Decoder));
+        map.insert(IBM905_NAME, || Box::new(IBM905Decoder));
+        map.insert(IBM918_NAME, || Box::new(IBM918Decoder));
+        map.insert(IBM1026_NAME, || Box::new(IBM1026Decoder));
         map.insert(EUCJP_NAME, eucjp_decoder_factory);
         map.insert(EUCKR_NAME, euckr_decoder_factory);
         map.insert(BIG5_NAME, || Box::new(Big5Decoder));
