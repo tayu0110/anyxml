@@ -26,6 +26,7 @@ mod ucs4;
 mod us_ascii;
 mod utf16;
 mod utf8;
+mod wincp;
 
 use std::{
     borrow::Cow,
@@ -44,6 +45,16 @@ pub use ucs4::*;
 pub use us_ascii::*;
 pub use utf8::*;
 pub use utf16::*;
+
+use crate::wincp::{
+    WINDOWS874_NAME, WINDOWS1250_NAME, WINDOWS1251_NAME, WINDOWS1252_NAME, WINDOWS1253_NAME,
+    WINDOWS1254_NAME, WINDOWS1255_NAME, WINDOWS1256_NAME, WINDOWS1257_NAME, WINDOWS1258_NAME,
+    Windows874Decoder, Windows874Encoder, Windows1250Decoder, Windows1250Encoder,
+    Windows1251Decoder, Windows1251Encoder, Windows1252Decoder, Windows1252Encoder,
+    Windows1253Decoder, Windows1253Encoder, Windows1254Decoder, Windows1254Encoder,
+    Windows1255Decoder, Windows1255Encoder, Windows1256Decoder, Windows1256Encoder,
+    Windows1257Decoder, Windows1257Encoder, Windows1258Decoder, Windows1258Encoder,
+};
 
 /// Encode error.
 #[derive(Debug, Clone)]
@@ -196,6 +207,16 @@ pub const DEFAULT_SUPPORTED_ENCODINGS: &[&str] = {
         UTF32BE_NAME,
         UTF32LE_NAME,
         UTF8_NAME,
+        WINDOWS1250_NAME,
+        WINDOWS1251_NAME,
+        WINDOWS1252_NAME,
+        WINDOWS1253_NAME,
+        WINDOWS1254_NAME,
+        WINDOWS1255_NAME,
+        WINDOWS1256_NAME,
+        WINDOWS1257_NAME,
+        WINDOWS1258_NAME,
+        WINDOWS874_NAME,
     ];
     let len = NAMES.len();
     let mut i = 0;
@@ -406,6 +427,16 @@ pub static ENCODING_ALIASES: LazyLock<RwLock<BTreeMap<Cow<'static, str>, &'stati
             ("EUCPKDFMTJAPANESE".into(), EUCJP_NAME),
             ("EUCKR".into(), EUCKR_NAME),
             ("ISO2022JP".into(), ISO_2022_JP_NAME),
+            ("WINDOWS874".into(), WINDOWS874_NAME),
+            ("WINDOWS1250".into(), WINDOWS1250_NAME),
+            ("WINDOWS1251".into(), WINDOWS1251_NAME),
+            ("WINDOWS1252".into(), WINDOWS1252_NAME),
+            ("WINDOWS1253".into(), WINDOWS1253_NAME),
+            ("WINDOWS1254".into(), WINDOWS1254_NAME),
+            ("WINDOWS1255".into(), WINDOWS1255_NAME),
+            ("WINDOWS1256".into(), WINDOWS1256_NAME),
+            ("WINDOWS1257".into(), WINDOWS1257_NAME),
+            ("WINDOWS1258".into(), WINDOWS1258_NAME),
         ]))
     });
 /// Register `alias` as an alias for the encoding name `real`.  \
@@ -520,6 +551,16 @@ pub static ENCODER_TABLE: LazyLock<RwLock<BTreeMap<&'static str, EncoderFactory>
         map.insert(KOI8R_NAME, || Box::new(KOI8REncoder));
         map.insert(GB2312_NAME, gb2312_encoder_factory);
         map.insert(ISO_2022_JP_NAME, || Box::new(ISO2022JPEncoder::default()));
+        map.insert(WINDOWS874_NAME, || Box::new(Windows874Encoder));
+        map.insert(WINDOWS1250_NAME, || Box::new(Windows1250Encoder));
+        map.insert(WINDOWS1251_NAME, || Box::new(Windows1251Encoder));
+        map.insert(WINDOWS1252_NAME, || Box::new(Windows1252Encoder));
+        map.insert(WINDOWS1253_NAME, || Box::new(Windows1253Encoder));
+        map.insert(WINDOWS1254_NAME, || Box::new(Windows1254Encoder));
+        map.insert(WINDOWS1255_NAME, || Box::new(Windows1255Encoder));
+        map.insert(WINDOWS1256_NAME, || Box::new(Windows1256Encoder));
+        map.insert(WINDOWS1257_NAME, || Box::new(Windows1257Encoder));
+        map.insert(WINDOWS1258_NAME, || Box::new(Windows1258Encoder));
         RwLock::new(map)
     });
 pub fn find_encoder(encoding_name: &str) -> Option<Box<dyn Encoder>> {
@@ -619,6 +660,16 @@ pub static DECODER_TABLE: LazyLock<RwLock<BTreeMap<&'static str, DecoderFactory>
         map.insert(KOI8R_NAME, || Box::new(KOI8RDecoder));
         map.insert(GB2312_NAME, gb2312_decoder_factory);
         map.insert(ISO_2022_JP_NAME, || Box::new(ISO2022JPDecoder::default()));
+        map.insert(WINDOWS874_NAME, || Box::new(Windows874Decoder));
+        map.insert(WINDOWS1250_NAME, || Box::new(Windows1250Decoder));
+        map.insert(WINDOWS1251_NAME, || Box::new(Windows1251Decoder));
+        map.insert(WINDOWS1252_NAME, || Box::new(Windows1252Decoder));
+        map.insert(WINDOWS1253_NAME, || Box::new(Windows1253Decoder));
+        map.insert(WINDOWS1254_NAME, || Box::new(Windows1254Decoder));
+        map.insert(WINDOWS1255_NAME, || Box::new(Windows1255Decoder));
+        map.insert(WINDOWS1256_NAME, || Box::new(Windows1256Decoder));
+        map.insert(WINDOWS1257_NAME, || Box::new(Windows1257Decoder));
+        map.insert(WINDOWS1258_NAME, || Box::new(Windows1258Decoder));
         RwLock::new(map)
     });
 pub fn find_decoder(encoding_name: &str) -> Option<Box<dyn Decoder>> {
