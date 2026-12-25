@@ -1143,7 +1143,7 @@ impl NamespaceSet {
     }
 
     fn insert(&mut self, prefix: &str, namespace_name: &str) -> Result<(), XPathError> {
-        if prefix.is_empty() || !XMLVersion::default().validate_ncname(prefix) {
+        if !prefix.is_empty() && !XMLVersion::default().validate_ncname(prefix) {
             return Err(XPathError::InvalidNamespacePrefix);
         }
         self.prefix_map.insert(

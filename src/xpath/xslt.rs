@@ -1483,6 +1483,28 @@ mod tests {
     }
 
     #[test]
+    fn element_available_function_tests() {
+        let mut expr = compile("element-available('attribute-set')").unwrap();
+        expr.add_namespace("", XML_XSLT_NAMESPACE).unwrap();
+        assert!(
+            !expr
+                .evaluate(Document::new())
+                .unwrap()
+                .as_boolean()
+                .unwrap()
+        );
+
+        let mut expr = compile("element-available('apply-templates')").unwrap();
+        expr.add_namespace("", XML_XSLT_NAMESPACE).unwrap();
+        assert!(
+            expr.evaluate(Document::new())
+                .unwrap()
+                .as_boolean()
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn parse_pattern_tests() {
         // [5.2 Patterns](https://www.w3.org/TR/xslt-10/#patterns)
         compile_pattern("para").unwrap();
