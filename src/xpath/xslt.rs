@@ -424,10 +424,13 @@ fn element_available(
         .pop_object()
         .ok_or(XPathError::IncorrectNumberOfArgument)?
         .as_string()?;
-    let Some((pre, loc)) = qname.split_once(':') else {
-        return Ok(false.into());
-    };
-    let Some(namespace) = context.namespaces.get(Some(pre)) else {
+    let (namespace, loc) = if let Some((pre, loc)) = qname.split_once(':')
+        && let Some(ns) = context.namespaces.get(Some(pre))
+    {
+        (ns, loc)
+    } else if let Some(ns) = context.namespaces.get(None) {
+        (ns, qname.as_ref())
+    } else {
         return Ok(false.into());
     };
 
@@ -437,34 +440,21 @@ fn element_available(
             "apply-imports"
                 | "apply-templates"
                 | "attribute"
-                | "attribute-set"
                 | "call-template"
                 | "choose"
                 | "comment"
                 | "copy"
                 | "copy-of"
-                | "decimal-format"
                 | "element"
                 | "fallback"
                 | "for-each"
                 | "if"
-                | "import"
-                | "include"
-                | "key"
                 | "message"
-                | "namespace-alias"
                 | "number"
                 | "otherwise"
-                | "output"
-                | "param"
-                | "preserve-space"
                 | "processing-instruction"
                 | "sort"
-                | "strip-space"
-                | "stylesheet"
-                | "template"
                 | "text"
-                | "transform"
                 | "value-of"
                 | "variable"
                 | "when"
