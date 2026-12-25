@@ -78,8 +78,8 @@ impl Decoder for KOI8RDecoder {
 
         let (mut read, mut write) = (0, 0);
         while read < src.len() && len > 0 {
-            read += 1;
             let b = src[read];
+            read += 1;
             if b < 0x80 {
                 // ASCII compatible
                 dst.push(b as char);
