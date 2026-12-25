@@ -5,10 +5,13 @@ use crate::{
     error::{XMLError, XMLErrorDomain, XMLErrorLevel},
     sax::{
         AttributeType, Attributes, ContentSpec, DefaultDecl, EntityResolver, ErrorHandler,
-        InputSource, Locator, NamespaceStack, SAXHandler, error::SAXParseError,
+        InputSource, Locator, SAXHandler, error::SAXParseError,
     },
     uri::{URIStr, URIString},
-    xsd::{Schema, XML_SCHEMA_INSTANCE_NAMESPACE, XSDError, XSDSchema},
+    xsd::{
+        Schema, XML_SCHEMA_INSTANCE_NAMESPACE, XSDError, XSDSchema,
+        grammar::{Grammar, PatternId},
+    },
 };
 
 pub struct ValidateHandler<'a, H: SAXHandler + ?Sized> {
@@ -16,9 +19,12 @@ pub struct ValidateHandler<'a, H: SAXHandler + ?Sized> {
     locator: Arc<Locator>,
 
     // context
-    depth: usize,
     skip_depth: usize,
-    ns_stack: NamespaceStack,
+    pattern: Option<PatternId>,
+    text: String,
+
+    // grammar
+    grammar: Grammar,
 
     // flags
     /// If true, this validator will recognize and use schema location hints
@@ -34,9 +40,10 @@ impl<'a, H: SAXHandler> ValidateHandler<'a, H> {
         ValidateHandler {
             schema,
             locator: Arc::new(Locator::default()),
-            depth: 0,
             skip_depth: 0,
-            ns_stack: NamespaceStack::default(),
+            pattern: None,
+            text: String::new(),
+            grammar: Grammar::default(),
             use_schema_location_hint: false,
             child,
         }
@@ -49,9 +56,13 @@ impl<'a, H: SAXHandler + ?Sized> ValidateHandler<'a, H> {
             return Err(XSDError::CvcSimpleType);
         }
         if let Some((pre, loc)) = value.split_once(':') {
-            let namespace = self.ns_stack.get(pre).ok_or(XSDError::CvcSimpleType)?;
+            let namespace = self
+                .grammar
+                .ns_context
+                .get(pre)
+                .ok_or(XSDError::CvcSimpleType)?;
             Ok((Some(namespace.namespace_name.clone()), loc.into()))
-        } else if let Some(namespace) = self.ns_stack.get("") {
+        } else if let Some(namespace) = self.grammar.ns_context.get("") {
             Ok((Some(namespace.namespace_name.clone()), value.into()))
         } else {
             Ok((None, value.into()))
@@ -207,6 +218,8 @@ impl<H: SAXHandler + ?Sized> ErrorHandler for ValidateHandler<'_, H> {
 impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
     fn set_document_locator(&mut self, locator: Arc<Locator>) {
         self.locator = locator.clone();
+        self.skip_depth = 0;
+        self.pattern = None;
         self.child.set_document_locator(locator);
     }
 
@@ -217,11 +230,10 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
         qname: &str,
         atts: &Attributes,
     ) {
-        self.depth += 1;
         if self.skip_depth > 0 {
             self.child
                 .start_element(namespace_name, local_name, qname, atts);
-            self.skip_depth += 1;
+            self.skip_depth = self.skip_depth.saturating_add(1);
             return;
         }
         if local_name.is_none() {
@@ -239,7 +251,7 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
             });
             self.child
                 .start_element(namespace_name, local_name, qname, atts);
-            self.skip_depth += 1;
+            self.skip_depth = self.skip_depth.saturating_add(1);
             return;
         }
 
@@ -250,52 +262,23 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
             self.handle_schema_location_hint(atts);
         }
 
-        if self.depth == 1 {
-            // root element
-            let mut root_type = None;
+        // root element
+        let mut root_type = None;
 
-            if let Some(xsi_type) =
-                atts.get_value_by_expanded_name(Some(XML_SCHEMA_INSTANCE_NAMESPACE), "type")
-            {
-                // 'xsi:type' handling.
-                let xsi_type = xsi_type.trim_matches(|c| XMLVersion::XML10.is_whitespace(c));
-                match self.parse_qname(xsi_type) {
-                    Ok((ns, loc)) => {
-                        root_type = Some((ns, loc));
-                    }
-                    Err(_) => {
-                        // [cvc-elt] clause 4.1
-                        let msg = format!(
-                            "'xsi:type' must be QName, but '{}' cannot be parsed as QName at this context.",
-                            xsi_type
-                        );
-                        self.error(SAXParseError {
-                            error: XMLError::XSDError(XSDError::CvcElt),
-                            level: XMLErrorLevel::Error,
-                            domain: XMLErrorDomain::XSDValid,
-                            line: self.locator.line(),
-                            column: self.locator.column(),
-                            system_id: self.locator.system_id(),
-                            public_id: self.locator.public_id(),
-                            message: Cow::Owned(msg),
-                        });
-                    }
+        if let Some(xsi_type) =
+            atts.get_value_by_expanded_name(Some(XML_SCHEMA_INSTANCE_NAMESPACE), "type")
+        {
+            // 'xsi:type' handling.
+            let xsi_type = xsi_type.trim_matches(|c| XMLVersion::XML10.is_whitespace(c));
+            match self.parse_qname(xsi_type) {
+                Ok((ns, loc)) => {
+                    root_type = Some((ns, loc));
                 }
-            }
-
-            if root_type.is_none() {
-                let Some(decl) = self
-                    .schema
-                    .elem_decls
-                    .get(&(namespace_name.map(From::from), local_name.into()))
-                else {
-                    // [cvc-elt] clause 1
+                Err(_) => {
+                    // [cvc-elt] clause 4.1
                     let msg = format!(
-                        "No element declarations for '{}{}' are found.",
-                        namespace_name
-                            .map(|ns| format!("{{{ns}}}"))
-                            .unwrap_or_default(),
-                        local_name
+                        "'xsi:type' must be QName, but '{}' cannot be parsed as QName at this context.",
+                        xsi_type
                     );
                     self.error(SAXParseError {
                         error: XMLError::XSDError(XSDError::CvcElt),
@@ -307,12 +290,39 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
                         public_id: self.locator.public_id(),
                         message: Cow::Owned(msg),
                     });
-                    self.skip_depth += 1;
-                    self.child
-                        .start_element(namespace_name, Some(local_name), qname, atts);
-                    return;
-                };
+                }
             }
+        }
+
+        if root_type.is_none() {
+            let Some(decl) = self
+                .schema
+                .elem_decls
+                .get(&(namespace_name.map(From::from), local_name.into()))
+            else {
+                // [cvc-elt] clause 1
+                let msg = format!(
+                    "No element declarations for '{}{}' are found.",
+                    namespace_name
+                        .map(|ns| format!("{{{ns}}}"))
+                        .unwrap_or_default(),
+                    local_name
+                );
+                self.error(SAXParseError {
+                    error: XMLError::XSDError(XSDError::CvcElt),
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDValid,
+                    line: self.locator.line(),
+                    column: self.locator.column(),
+                    system_id: self.locator.system_id(),
+                    public_id: self.locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                self.skip_depth += 1;
+                self.child
+                    .start_element(namespace_name, Some(local_name), qname, atts);
+                return;
+            };
         }
 
         self.child
@@ -320,7 +330,6 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
     }
 
     fn end_element(&mut self, namespace_name: Option<&str>, local_name: Option<&str>, qname: &str) {
-        self.depth -= 1;
         if self.skip_depth > 0 {
             self.child.end_element(namespace_name, local_name, qname);
             self.skip_depth -= 1;
@@ -330,17 +339,21 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
     }
 
     fn characters(&mut self, data: &str) {
-        self.child.characters(data);
+        self.text.push_str(data);
+
+        // Since whitespace characters in the text content may be normalized,
+        // data must not be passed to child handlers at this point.
     }
 
     fn start_prefix_mapping(&mut self, prefix: Option<&str>, namespace_name: &str) {
-        self.ns_stack
+        self.grammar
+            .ns_context
             .push(prefix.unwrap_or_default(), namespace_name);
         self.child.start_prefix_mapping(prefix, namespace_name);
     }
 
     fn end_prefix_mapping(&mut self, prefix: Option<&str>) {
-        self.ns_stack.pop();
+        self.grammar.ns_context.pop();
         self.child.end_prefix_mapping(prefix);
     }
 

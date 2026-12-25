@@ -8131,7 +8131,7 @@ pub(super) enum ProcessContent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum NamespaceConstraint {
+pub(super) enum NamespaceConstraint {
     Any,
     Not(Option<Arc<str>>),
     List(Vec<Option<Arc<str>>>),
@@ -8139,7 +8139,7 @@ enum NamespaceConstraint {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Wildcard {
-    ns_constraint: NamespaceConstraint,
+    pub(super) ns_constraint: NamespaceConstraint,
     pub(super) process_contents: ProcessContent,
 }
 
