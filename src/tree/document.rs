@@ -30,6 +30,10 @@ pub struct DocumentSpec {
     encoding: Option<Rc<str>>,
     standalone: Option<bool>,
     base_uri: Rc<URIStr>,
+
+    /// `true` if the document order for all nodes is cached;  \
+    /// `false` if it is not cached or if the cache is corrupted.
+    order_cached: bool,
 }
 
 impl NodeSpec for DocumentSpec {
@@ -160,6 +164,7 @@ impl Document {
                     .unwrap_or_else(|_| URIString::parse("file:///").unwrap())
                     .resolve(&URIString::parse("document.xml").unwrap())
                     .into(),
+                order_cached: false,
             },
         }));
 
@@ -488,6 +493,7 @@ impl Document {
     /// to new memory, creating a completely different node. Comparing the source node and
     /// the new node using [`Node::is_same_node`] will always return `false`.
     pub fn deep_copy(&self) -> Self {
+        let order_cached = self.core.borrow().spec.order_cached;
         Node::create_node(
             DocumentSpec {
                 first_child: None,
@@ -498,6 +504,7 @@ impl Document {
                 encoding: self.encoding(),
                 standalone: self.standalone(),
                 base_uri: self.document_base_uri(),
+                order_cached,
             },
             self.owner_document(),
         )
@@ -529,6 +536,41 @@ impl Document {
     pub(crate) fn import_node<Spec: NodeSpec + ?Sized>(&self, mut node: Node<Spec>) -> Node<Spec> {
         node.owner_document = self.core.clone();
         node
+    }
+
+    /// Cache the document order between nodes.
+    ///
+    /// Calling this method speeds up document order comparisons between nodes.  \
+    /// The cache is invalidated when a document is modified. In other words, if nodes
+    /// are added or removed to the document, it is necessary to call this method again
+    /// to utilize the document order cache.  \
+    /// Please note that the cache is also invalidated if [`Document`] creates a node,
+    /// even if the document node decendants have not been edited.
+    pub fn cache_document_order(&mut self) {
+        if self.core.borrow_mut().spec.order_cached {
+            // The document order is already cached.
+            return;
+        }
+
+        if let Some(document_element) = self.document_element() {
+            let mut order = 1;
+            let mut stack = vec![document_element];
+            while let Some(mut now) = stack.pop() {
+                now.set_document_order(order);
+                order += 1;
+                let mut children = now.last_element_child();
+                while let Some(ch) = children {
+                    children = ch.previous_element_sibling();
+                    stack.push(ch);
+                }
+            }
+        }
+    }
+    pub(crate) fn uncache_document_order(&mut self) {
+        self.core.borrow_mut().spec.order_cached = false;
+    }
+    pub(super) fn is_document_order_cached(&self) -> bool {
+        self.core.borrow().spec.order_cached
     }
 }
 

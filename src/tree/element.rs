@@ -26,6 +26,9 @@ pub struct ElementSpec {
 
     attributes: AttributeMap,
     namespace_decl: NamespaceMap,
+
+    /// Non-negative value if document order is cached, otherwise -1.
+    document_order: i64,
 }
 
 impl NodeSpec for ElementSpec {
@@ -109,6 +112,7 @@ impl Element {
                 namespace: None,
                 attributes: AttributeMap::default(),
                 namespace_decl: NamespaceMap::default(),
+                document_order: -1,
             },
             owner_document,
         );
@@ -795,6 +799,14 @@ impl Element {
             ret.append_child(child.deep_copy_subtree()?)?;
         }
         Ok(ret)
+    }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        let order = self.core.borrow().spec.document_order;
+        (order >= 0).then_some(order as usize)
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        self.core.borrow_mut().spec.document_order = order;
     }
 }
 
