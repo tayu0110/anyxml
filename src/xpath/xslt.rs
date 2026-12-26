@@ -173,7 +173,8 @@ fn document(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, 
         }
 
         if reader.parse_uri(uri.as_ref(), None).is_ok() {
-            let doc = reader.handler.document.clone();
+            let mut doc = reader.handler.document.clone();
+            doc.cache_document_order();
             ret.push(doc.clone());
             context.xslt.doc_cache.insert(uri, doc);
         }
