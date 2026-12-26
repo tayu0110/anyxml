@@ -7,7 +7,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use crate::{
     XMLVersion,
     error::XMLError,
-    sax::XMLReader,
+    sax::{ParserConfig, XMLReader},
     tree::{Document, Node, TreeBuildHandler, node::NodeSpec},
     uri::URIString,
     xpath::{
@@ -30,8 +30,8 @@ pub struct XSLTContext {
     /// - [4 Expressions](https://www.w3.org/TR/xslt-10/#section-Expressions)
     pub(super) current_node: Option<Node<dyn NodeSpec>>,
     /// Cache of generated document nodes.  \
-    /// This is necessary to prevent a document node (and its descendant nodes) from being
-    /// generated more than once from a given URI.
+    /// This is necessary to prevent a document node (and its descendant nodes) from
+    /// being generated more than once from a given URI.
     pub doc_cache: HashMap<URIString, Document>,
     /// The base URI of the style sheet.  \
     /// If the second argument of the `document` function is omitted, it may
@@ -44,8 +44,11 @@ pub struct XSLTContext {
     /// A set of defined `xsl:decimal-format` elements.  \
     /// Each key consists of a pair of namespace name and local name—the result of
     /// expanding the `name` attribute.  \
-    /// Default decimal-format must be registered with the name (None, "").
+    /// Default decimal-format must be registered with the name (None, ""). Note that
+    /// any default formats are not inserted by this crate automatically.
     pub fmts: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), DecimalFormat>,
+    /// Parser config used for parsing external documents by `document()` function.
+    pub parser_config: ParserConfig,
 }
 
 impl Default for XSLTContext {
@@ -61,6 +64,7 @@ impl Default for XSLTContext {
             stylesheet_base_uri,
             keys: HashMap::new(),
             fmts: HashMap::new(),
+            parser_config: ParserConfig::default(),
         }
     }
 }
@@ -157,7 +161,10 @@ fn document(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, 
     let mut handler = TreeBuildHandler::default();
     handler.coalescing = true;
     handler.expand_entity_reference = true;
-    let mut reader = XMLReader::builder().set_handler(handler).build();
+    let mut reader = XMLReader::builder()
+        .set_handler(handler)
+        .set_parser_config(context.xslt.parser_config.clone())
+        .build();
     let mut ret = XPathNodeSet::default();
     for uri in uris {
         if let Some(doc) = context.xslt.doc_cache.get(&uri) {
