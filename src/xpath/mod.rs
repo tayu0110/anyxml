@@ -64,7 +64,7 @@ use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::
 
 pub use compile::*;
 pub use exslt::*;
-pub use xslt::{DecimalFormat, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
+pub use xslt::{DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
 
 use crate::{
     XML_NS_NAMESPACE, XML_XML_NAMESPACE, XMLVersion,
