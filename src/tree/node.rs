@@ -362,6 +362,7 @@ impl Node<dyn NodeSpec> {
     /// For attribute nodes, execute [`remove_attribute_node`](crate::tree::Element::remove_attribute_node) on the parent element for itself.  \
     /// For namespace nodes, execute [`undeclare_namespace`](crate::tree::Element::undeclare_namespace) on the parent element for itself.
     pub fn detach(&mut self) -> Result<(), XMLTreeError> {
+        self.owner_document().uncache_document_order();
         let mut parent_node = self.parent_node();
         if let Some(parent_node) = parent_node.as_mut() {
             match self.downcast() {
@@ -455,6 +456,7 @@ impl Node<dyn NodeSpec> {
         if self.parent_node().is_none() {
             return Err(XMLTreeError::UnacceptableHierarchy);
         }
+        self.owner_document().uncache_document_order();
         if let Some(frag) = new_sibling.as_document_fragment() {
             let mut succeed = 0;
             while let Some(mut child) = frag.first_child() {
@@ -538,6 +540,7 @@ impl Node<dyn NodeSpec> {
         if self.parent_node().is_none() {
             return Err(XMLTreeError::UnacceptableHierarchy);
         }
+        self.owner_document().uncache_document_order();
         if let Some(mut frag) = new_sibling.as_document_fragment() {
             let mut succeed = 0;
             while let Some(child) = frag.last_child() {
@@ -631,7 +634,7 @@ impl Node<dyn NodeSpec> {
         let Some(parent) = self.parent_node() else {
             return Ok(());
         };
-
+        self.owner_document().uncache_document_order();
         if let Some(mut document) = parent.as_document() {
             if let Some(mut prev) = self.previous_sibling() {
                 self.detach()?;
@@ -866,6 +869,30 @@ impl Node<dyn NodeSpec> {
             NodeKind::Text(node) => Ok(node.deep_copy().into()),
         }
     }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        match self.downcast() {
+            NodeKind::Document(_) => Some(0),
+            NodeKind::Element(e) => e.get_document_order(),
+            NodeKind::CDATASection(c) => c.get_document_order(),
+            NodeKind::Comment(c) => c.get_document_order(),
+            NodeKind::EntityReference(e) => e.get_document_order(),
+            NodeKind::ProcessingInstruction(p) => p.get_document_order(),
+            NodeKind::Text(t) => t.get_document_order(),
+            _ => None,
+        }
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        match self.downcast() {
+            NodeKind::Element(mut e) => e.set_document_order(order),
+            NodeKind::CDATASection(mut c) => c.set_document_order(order),
+            NodeKind::Comment(mut c) => c.set_document_order(order),
+            NodeKind::EntityReference(mut e) => e.set_document_order(order),
+            NodeKind::ProcessingInstruction(mut p) => p.set_document_order(order),
+            NodeKind::Text(mut t) => t.set_document_order(order),
+            _ => {}
+        }
+    }
 }
 
 impl Node<dyn InternalNodeSpec> {
@@ -899,6 +926,7 @@ impl Node<dyn InternalNodeSpec> {
     }
 
     fn do_append_child(&mut self, mut new_child: Node<dyn NodeSpec>) -> Result<(), XMLTreeError> {
+        self.owner_document().uncache_document_order();
         if let Some(mut last_child) = self.last_child() {
             last_child.insert_next_sibling(new_child)?;
         } else {
@@ -1011,7 +1039,8 @@ impl Node<dyn InternalNodeSpec> {
 }
 
 impl<Spec: NodeSpec + 'static> Node<Spec> {
-    pub(crate) fn create_node(spec: Spec, owner_document: Document) -> Self {
+    pub(crate) fn create_node(spec: Spec, mut owner_document: Document) -> Self {
+        owner_document.uncache_document_order();
         let weak: Weak<RefCell<NodeCore<DocumentFragmentSpec>>> = Weak::new();
         Node {
             core: Rc::new(RefCell::new(NodeCore {
@@ -1302,8 +1331,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn document_order_comparison_tests() {
+    fn pre_document_order_comparison_tests() -> Document {
         let mut parser = XMLReader::builder()
             .set_handler(TreeBuildHandler::default())
             .build();
@@ -1342,7 +1370,10 @@ mod tests {
 
         parser.parse_str(CASE, None).unwrap();
         assert!(!parser.handler.fatal_error);
-        let document = parser.handler.document;
+        parser.handler.document
+    }
+
+    fn post_document_order_comparison_tests(document: Document) {
         let mut children = Some(Node::<dyn NodeSpec>::from(document.clone()));
         while let Some(now) = children {
             let mut others = Some(Node::<dyn NodeSpec>::from(document.clone()));
@@ -1358,10 +1389,22 @@ mod tests {
                         }
                     }
                 } else {
-                    assert_eq!(pre, now.compare_document_order(other.clone()).is_gt());
+                    assert_eq!(
+                        pre,
+                        now.compare_document_order(other.clone()).is_gt(),
+                        "now: {:?}, other: {:?}",
+                        now.node_type(),
+                        other.node_type()
+                    );
                     if let Some(element) = now.as_element() {
                         for att in element.attributes() {
-                            assert_eq!(pre, att.compare_document_order(other.clone()).is_gt());
+                            assert_eq!(
+                                pre,
+                                att.compare_document_order(other.clone()).is_gt(),
+                                "att: {:?}, other: {:?}",
+                                att.node_type(),
+                                other.node_type()
+                            );
                         }
                     }
                     if let Some(element) = other.as_element() {
@@ -1404,6 +1447,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn document_order_comparison_tests() {
+        let document = pre_document_order_comparison_tests();
+        post_document_order_comparison_tests(document);
+    }
+
+    #[test]
+    fn cached_document_order_comparison_tests() {
+        let mut document = pre_document_order_comparison_tests();
+        document.cache_document_order();
+        post_document_order_comparison_tests(document);
     }
 
     #[test]

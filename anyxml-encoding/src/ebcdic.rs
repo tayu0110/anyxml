@@ -105,7 +105,7 @@ macro_rules! impl_ebcdic_encoder_and_decoder {
 // information.
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM037,
+    IBM037_NAME,
     "IBM037",
     IBM037Encoder,
     IBM037Decoder,
@@ -403,7 +403,7 @@ const IBM_37_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM273,
+    IBM273_NAME,
     "IBM273",
     IBM273Encoder,
     IBM273Decoder,
@@ -701,7 +701,7 @@ const IBM_273_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM274,
+    IBM274_NAME,
     "IBM274",
     IBM274Encoder,
     IBM274Decoder,
@@ -999,7 +999,7 @@ const IBM_274_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM275,
+    IBM275_NAME,
     "IBM275",
     IBM275Encoder,
     IBM275Decoder,
@@ -1297,7 +1297,7 @@ const IBM_275_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM277,
+    IBM277_NAME,
     "IBM277",
     IBM277Encoder,
     IBM277Decoder,
@@ -1595,7 +1595,7 @@ const IBM_277_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM278,
+    IBM278_NAME,
     "IBM278",
     IBM278Encoder,
     IBM278Decoder,
@@ -1893,7 +1893,7 @@ const IBM_278_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM280,
+    IBM280_NAME,
     "IBM280",
     IBM280Encoder,
     IBM280Decoder,
@@ -2191,7 +2191,7 @@ const IBM_280_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM284,
+    IBM284_NAME,
     "IBM284",
     IBM284Encoder,
     IBM284Decoder,
@@ -2489,7 +2489,7 @@ const IBM_284_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM285,
+    IBM285_NAME,
     "IBM285",
     IBM285Encoder,
     IBM285Decoder,
@@ -2787,7 +2787,7 @@ const IBM_285_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM290,
+    IBM290_NAME,
     "IBM290",
     IBM290Encoder,
     IBM290Decoder,
@@ -3284,7 +3284,7 @@ const IBM_290_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM297,
+    IBM297_NAME,
     "IBM297",
     IBM297Encoder,
     IBM297Decoder,
@@ -3582,7 +3582,7 @@ const IBM_297_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM420,
+    IBM420_NAME,
     "IBM420",
     IBM420Encoder,
     IBM420Decoder,
@@ -4098,7 +4098,7 @@ const IBM_420_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM423,
+    IBM423_NAME,
     "IBM423",
     IBM423Encoder,
     IBM423Decoder,
@@ -4616,7 +4616,7 @@ const IBM_423_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM424,
+    IBM424_NAME,
     "IBM424",
     IBM424Encoder,
     IBM424Decoder,
@@ -5103,7 +5103,7 @@ const IBM_424_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM437,
+    IBM437_NAME,
     "IBM437",
     IBM437Encoder,
     IBM437Decoder,
@@ -5402,7 +5402,7 @@ const IBM_437_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM500,
+    IBM500_NAME,
     "IBM500",
     IBM500Encoder,
     IBM500Decoder,
@@ -5700,7 +5700,7 @@ const IBM_500_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM850,
+    IBM850_NAME,
     "IBM850",
     IBM850Encoder,
     IBM850Decoder,
@@ -5998,7 +5998,7 @@ const IBM_850_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM851,
+    IBM851_NAME,
     "IBM851",
     IBM851Encoder,
     IBM851Decoder,
@@ -6522,7 +6522,7 @@ const IBM_851_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM852,
+    IBM852_NAME,
     "IBM852",
     IBM852Encoder,
     IBM852Decoder,
@@ -7046,7 +7046,7 @@ const IBM_852_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM855,
+    IBM855_NAME,
     "IBM855",
     IBM855Encoder,
     IBM855Decoder,
@@ -7345,7 +7345,7 @@ const IBM_855_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM857,
+    IBM857_NAME,
     "IBM857",
     IBM857Encoder,
     IBM857Decoder,
@@ -7867,7 +7867,7 @@ const IBM_857_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM860,
+    IBM860_NAME,
     "IBM860",
     IBM860Encoder,
     IBM860Decoder,
@@ -8166,7 +8166,7 @@ const IBM_860_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM861,
+    IBM861_NAME,
     "IBM861",
     IBM861Encoder,
     IBM861Decoder,
@@ -8465,7 +8465,7 @@ const IBM_861_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM862,
+    IBM862_NAME,
     "IBM862",
     IBM862Encoder,
     IBM862Decoder,
@@ -8764,7 +8764,7 @@ const IBM_862_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM863,
+    IBM863_NAME,
     "IBM863",
     IBM863Encoder,
     IBM863Decoder,
@@ -9063,7 +9063,7 @@ const IBM_863_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM864,
+    IBM864_NAME,
     "IBM864",
     IBM864Encoder,
     IBM864Decoder,
@@ -9583,7 +9583,7 @@ const IBM_864_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM865,
+    IBM865_NAME,
     "IBM865",
     IBM865Encoder,
     IBM865Decoder,
@@ -9882,7 +9882,7 @@ const IBM_865_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM868,
+    IBM868_NAME,
     "IBM868",
     IBM868Encoder,
     IBM868Decoder,
@@ -10406,7 +10406,7 @@ const IBM_868_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM869,
+    IBM869_NAME,
     "IBM869",
     IBM869Encoder,
     IBM869Decoder,
@@ -10922,7 +10922,7 @@ const IBM_869_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM870,
+    IBM870_NAME,
     "IBM870",
     IBM870Encoder,
     IBM870Decoder,
@@ -11220,7 +11220,7 @@ const IBM_870_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM871,
+    IBM871_NAME,
     "IBM871",
     IBM871Encoder,
     IBM871Decoder,
@@ -11518,7 +11518,7 @@ const IBM_871_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM880,
+    IBM880_NAME,
     "IBM880",
     IBM880Encoder,
     IBM880Decoder,
@@ -11816,7 +11816,7 @@ const IBM_880_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM891,
+    IBM891_NAME,
     "IBM891",
     IBM891Encoder,
     IBM891Decoder,
@@ -12265,7 +12265,7 @@ const IBM_891_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM903,
+    IBM903_NAME,
     "IBM903",
     IBM903Encoder,
     IBM903Decoder,
@@ -12662,7 +12662,7 @@ const IBM_903_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM904,
+    IBM904_NAME,
     "IBM904",
     IBM904Encoder,
     IBM904Decoder,
@@ -13059,7 +13059,7 @@ const IBM_904_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM905,
+    IBM905_NAME,
     "IBM905",
     IBM905Encoder,
     IBM905Decoder,
@@ -13577,7 +13577,7 @@ const IBM_905_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM918,
+    IBM918_NAME,
     "IBM918",
     IBM918Encoder,
     IBM918Decoder,
@@ -13876,7 +13876,7 @@ const IBM_918_ENCODE_TABLE: &[(u16, u8)] = &[
 ];
 
 impl_ebcdic_encoder_and_decoder!(
-    IBM1026,
+    IBM1026_NAME,
     "IBM1026",
     IBM1026Encoder,
     IBM1026Decoder,

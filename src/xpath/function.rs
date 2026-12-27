@@ -645,3 +645,23 @@ fn round(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPa
     // https://stackoverflow.com/a/28124775
     Ok(xpath_round(x).into())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{tree::Document, xpath::compile};
+
+    #[test]
+    fn position_function_tests() {
+        let doc = Document::new();
+        let mut expr = compile("position()").unwrap();
+
+        assert_eq!(
+            expr.evaluate(doc.clone()).unwrap().as_number().unwrap(),
+            1.0
+        );
+
+        expr.set_context_position_and_size(2.try_into().unwrap(), 3.try_into().unwrap())
+            .unwrap();
+        assert_eq!(expr.evaluate(doc).unwrap().as_number().unwrap(), 2.0);
+    }
+}

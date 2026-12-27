@@ -30,6 +30,10 @@ pub struct DocumentSpec {
     encoding: Option<Rc<str>>,
     standalone: Option<bool>,
     base_uri: Rc<URIStr>,
+
+    /// `true` if the document order for all nodes is cached;  \
+    /// `false` if it is not cached or if the cache is corrupted.
+    order_cached: bool,
 }
 
 impl NodeSpec for DocumentSpec {
@@ -160,6 +164,7 @@ impl Document {
                     .unwrap_or_else(|_| URIString::parse("file:///").unwrap())
                     .resolve(&URIString::parse("document.xml").unwrap())
                     .into(),
+                order_cached: false,
             },
         }));
 
@@ -488,7 +493,8 @@ impl Document {
     /// to new memory, creating a completely different node. Comparing the source node and
     /// the new node using [`Node::is_same_node`] will always return `false`.
     pub fn deep_copy(&self) -> Self {
-        Node::create_node(
+        let order_cached = self.core.borrow().spec.order_cached;
+        let mut doc = Node::create_node(
             DocumentSpec {
                 first_child: None,
                 last_child: None,
@@ -498,9 +504,15 @@ impl Document {
                 encoding: self.encoding(),
                 standalone: self.standalone(),
                 base_uri: self.document_base_uri(),
+                order_cached,
             },
             self.owner_document(),
-        )
+        );
+        doc.owner_document = doc.core.clone();
+        // Although the cache is invalidated when a node is created,
+        // since a simple copy does not corrupt the cache, the original value is restored.
+        doc.core.borrow_mut().spec.order_cached = order_cached;
+        doc
     }
 
     /// Perform a deep copy on all descendant nodes and construct a tree with the same structure.
@@ -529,6 +541,69 @@ impl Document {
     pub(crate) fn import_node<Spec: NodeSpec + ?Sized>(&self, mut node: Node<Spec>) -> Node<Spec> {
         node.owner_document = self.core.clone();
         node
+    }
+    /// Perform a deep copy of the node and replace the node's document node with itself.
+    ///
+    /// Since [`Node::deep_copy`] and [`Node::deep_copy_subtree`] copy the node as a node
+    /// belonging to its own document node, they detect the addition of nodes and disable
+    /// the document order cache.  \
+    /// This method is intended to prevent that behavior.
+    pub fn import_deep_copied_node(
+        &self,
+        node: Node<dyn NodeSpec>,
+    ) -> Result<Node<dyn NodeSpec>, XMLTreeError> {
+        let order_cached = node.owner_document().core.borrow_mut().spec.order_cached;
+        let ret = node.deep_copy()?;
+        node.owner_document().core.borrow_mut().spec.order_cached = order_cached;
+        Ok(self.import_node(ret))
+    }
+    /// Perform a deep copy of the subtree and replace the node's document node with itself.
+    ///
+    /// The purpose of this method is the same as that of [`Document::import_deep_copied_node`].
+    pub fn import_deep_copied_subtree(
+        &self,
+        node: Node<dyn NodeSpec>,
+    ) -> Result<Node<dyn NodeSpec>, XMLTreeError> {
+        let order_cached = node.owner_document().core.borrow_mut().spec.order_cached;
+        let ret = node.deep_copy_subtree()?;
+        node.owner_document().core.borrow_mut().spec.order_cached = order_cached;
+        Ok(self.import_node(ret))
+    }
+
+    /// Cache the document order between nodes.
+    ///
+    /// Calling this method speeds up document order comparisons between nodes.  \
+    /// The cache is invalidated when a document is modified. In other words, if nodes
+    /// are added or removed to the document, it is necessary to call this method again
+    /// to utilize the document order cache.  \
+    /// Please note that the cache is also invalidated if [`Document`] creates a node,
+    /// even if the document node decendants have not been edited.
+    pub fn cache_document_order(&mut self) {
+        if self.core.borrow_mut().spec.order_cached {
+            // The document order is already cached.
+            return;
+        }
+
+        if let Some(document_element) = self.document_element() {
+            let mut order = 1;
+            let mut stack = vec![Node::<dyn NodeSpec>::from(document_element)];
+            while let Some(mut now) = stack.pop() {
+                now.set_document_order(order);
+                order += 1;
+                let mut children = now.last_child();
+                while let Some(ch) = children {
+                    children = ch.previous_sibling();
+                    stack.push(ch);
+                }
+            }
+            self.core.borrow_mut().spec.order_cached = true;
+        }
+    }
+    pub(crate) fn uncache_document_order(&mut self) {
+        self.core.borrow_mut().spec.order_cached = false;
+    }
+    pub fn is_document_order_cached(&self) -> bool {
+        self.core.borrow().spec.order_cached
     }
 }
 

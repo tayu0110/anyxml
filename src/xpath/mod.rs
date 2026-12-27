@@ -64,7 +64,7 @@ use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::
 
 pub use compile::*;
 pub use exslt::*;
-pub use xslt::{DecimalFormat, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
+pub use xslt::{DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
 
 use crate::{
     XML_NS_NAMESPACE, XML_XML_NAMESPACE, XMLVersion,
@@ -1143,7 +1143,7 @@ impl NamespaceSet {
     }
 
     fn insert(&mut self, prefix: &str, namespace_name: &str) -> Result<(), XPathError> {
-        if prefix.is_empty() || !XMLVersion::default().validate_ncname(prefix) {
+        if !prefix.is_empty() && !XMLVersion::default().validate_ncname(prefix) {
             return Err(XPathError::InvalidNamespacePrefix);
         }
         self.prefix_map.insert(

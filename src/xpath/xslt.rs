@@ -7,7 +7,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use crate::{
     XMLVersion,
     error::XMLError,
-    sax::XMLReader,
+    sax::{ParserConfig, XMLReader},
     tree::{Document, Node, TreeBuildHandler, node::NodeSpec},
     uri::URIString,
     xpath::{
@@ -30,8 +30,8 @@ pub struct XSLTContext {
     /// - [4 Expressions](https://www.w3.org/TR/xslt-10/#section-Expressions)
     pub(super) current_node: Option<Node<dyn NodeSpec>>,
     /// Cache of generated document nodes.  \
-    /// This is necessary to prevent a document node (and its descendant nodes) from being
-    /// generated more than once from a given URI.
+    /// This is necessary to prevent a document node (and its descendant nodes) from
+    /// being generated more than once from a given URI.
     pub doc_cache: HashMap<URIString, Document>,
     /// The base URI of the style sheet.  \
     /// If the second argument of the `document` function is omitted, it may
@@ -41,11 +41,19 @@ pub struct XSLTContext {
     /// Each key consists of a pair of namespace name and local name—the result of
     /// expanding the `name` attribute—and its value is a pair of `match` and `use`.
     pub keys: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), KeyDef>,
+    /// A cache of the evaluation results of the `key` function.  \
+    /// The result is cached each time the `key` function is executed. Users can reuse
+    /// this cache only if the key definitions with the same name are equivalent and no
+    /// changes have been made to the evaluation document.
+    pub key_cache: KeyCache,
     /// A set of defined `xsl:decimal-format` elements.  \
     /// Each key consists of a pair of namespace name and local name—the result of
     /// expanding the `name` attribute.  \
-    /// Default decimal-format must be registered with the name (None, "").
+    /// Default decimal-format must be registered with the name (None, ""). Note that
+    /// any default formats are not inserted by this crate automatically.
     pub fmts: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), DecimalFormat>,
+    /// Parser config used for parsing external documents by `document()` function.
+    pub parser_config: ParserConfig,
 }
 
 impl Default for XSLTContext {
@@ -60,7 +68,9 @@ impl Default for XSLTContext {
             doc_cache: HashMap::new(),
             stylesheet_base_uri,
             keys: HashMap::new(),
+            key_cache: KeyCache::default(),
             fmts: HashMap::new(),
+            parser_config: ParserConfig::default(),
         }
     }
 }
@@ -74,6 +84,16 @@ pub struct KeyDef {
     pub r#match: Box<str>,
     /// "use" attribute.
     pub r#use: Box<str>,
+}
+
+#[derive(Clone, Default)]
+pub struct KeyCache {
+    // key:   (namespace_name, local_name, document_id)
+    // value: key map (key=key_value, value=node)
+    cache: HashMap<
+        (Option<Cow<'static, str>>, Cow<'static, str>, usize),
+        HashMap<String, Vec<Node<dyn NodeSpec>>>,
+    >,
 }
 
 pub(super) fn register_xslt_functions(library: &mut FunctionLibrary) {
@@ -157,7 +177,10 @@ fn document(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, 
     let mut handler = TreeBuildHandler::default();
     handler.coalescing = true;
     handler.expand_entity_reference = true;
-    let mut reader = XMLReader::builder().set_handler(handler).build();
+    let mut reader = XMLReader::builder()
+        .set_handler(handler)
+        .set_parser_config(context.xslt.parser_config.clone())
+        .build();
     let mut ret = XPathNodeSet::default();
     for uri in uris {
         if let Some(doc) = context.xslt.doc_cache.get(&uri) {
@@ -166,7 +189,8 @@ fn document(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, 
         }
 
         if reader.parse_uri(uri.as_ref(), None).is_ok() {
-            let doc = reader.handler.document.clone();
+            let mut doc = reader.handler.document.clone();
+            doc.cache_document_order();
             ret.push(doc.clone());
             context.xslt.doc_cache.insert(uri, doc);
         }
@@ -208,18 +232,8 @@ fn key(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPath
     let key = context
         .xslt
         .keys
-        .get(&(namespace, Cow::Borrowed(name)))
+        .get(&(namespace.as_deref().map(Cow::Borrowed), Cow::Borrowed(name)))
         .ok_or(XPathError::UnresolvableKey)?;
-
-    let mut r#match = compile_pattern(&key.r#match)?;
-    let mut r#use = compile(&key.r#use)?;
-    let document = context
-        .node
-        .clone()
-        .ok_or(XPathError::InternalError)?
-        .owner_document();
-    let mut ret = XPathNodeSet::default();
-    let matches = r#match.evaluate(document)?.as_nodeset()?;
     let mut values = match obj {
         XPathObject::NodeSet(ns) => ns
             .iter()
@@ -231,29 +245,69 @@ fn key(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPath
     };
     values.sort_unstable();
     values.dedup();
-    for x in matches {
-        let u = r#use.evaluate(x.clone())?;
-        match u {
-            XPathObject::NodeSet(u) => {
-                if u.iter().map(|u| u.xpath_string_value()).any(|u| {
-                    values
-                        .binary_search_by_key(&u.as_ref(), |s| s.as_str())
-                        .is_ok()
-                }) {
-                    ret.push(x);
-                }
-            }
-            u => {
-                let u = u.as_string()?;
-                if values
-                    .binary_search_by_key(&u.as_ref(), |s| s.as_str())
-                    .is_ok()
-                {
-                    ret.push(x);
+
+    let document = context
+        .node
+        .clone()
+        .ok_or(XPathError::InternalError)?
+        .owner_document();
+
+    let mut ret = XPathNodeSet::default();
+    if let Some(cache) = context.xslt.key_cache.cache.get(&(
+        namespace.as_deref().map(Cow::Borrowed),
+        Cow::Borrowed(name),
+        document.generate_id(),
+    )) {
+        for v in values {
+            if let Some(list) = cache.get(&v) {
+                for l in list {
+                    ret.push(l.clone());
                 }
             }
         }
+    } else {
+        let mut r#match = compile_pattern(&key.r#match)?;
+        let mut r#use = compile(&key.r#use)?;
+        let matches = r#match.evaluate(document.clone())?.as_nodeset()?;
+        let mut cache: HashMap<String, Vec<Node<dyn NodeSpec>>> = HashMap::new();
+        for x in matches {
+            let u = r#use.evaluate(x.clone())?;
+            match u {
+                XPathObject::NodeSet(u) => {
+                    let mut is_match = false;
+                    for u in u {
+                        let key = u.xpath_string_value();
+                        cache.entry(key.clone()).or_default().push(x.clone());
+                        is_match |= values
+                            .binary_search_by_key(&key.as_str(), |s| s.as_str())
+                            .is_ok();
+                    }
+                    if is_match {
+                        ret.push(x);
+                    }
+                }
+                u => {
+                    let u = u.as_string()?;
+                    cache.entry(u.to_string()).or_default().push(x.clone());
+                    if values
+                        .binary_search_by_key(&u.as_ref(), |s| s.as_str())
+                        .is_ok()
+                    {
+                        ret.push(x);
+                    }
+                }
+            }
+        }
+        context.xslt.key_cache.cache.insert(
+            (
+                namespace.map(|ns| Cow::Owned(ns.into_owned())),
+                Cow::Owned(name.to_owned()),
+                document.generate_id(),
+            ),
+            cache,
+        );
     }
+
     ret.sort();
     Ok(ret.into())
 }
@@ -424,10 +478,13 @@ fn element_available(
         .pop_object()
         .ok_or(XPathError::IncorrectNumberOfArgument)?
         .as_string()?;
-    let Some((pre, loc)) = qname.split_once(':') else {
-        return Ok(false.into());
-    };
-    let Some(namespace) = context.namespaces.get(Some(pre)) else {
+    let (namespace, loc) = if let Some((pre, loc)) = qname.split_once(':')
+        && let Some(ns) = context.namespaces.get(Some(pre))
+    {
+        (ns, loc)
+    } else if let Some(ns) = context.namespaces.get(None) {
+        (ns, qname.as_ref())
+    } else {
         return Ok(false.into());
     };
 
@@ -437,34 +494,21 @@ fn element_available(
             "apply-imports"
                 | "apply-templates"
                 | "attribute"
-                | "attribute-set"
                 | "call-template"
                 | "choose"
                 | "comment"
                 | "copy"
                 | "copy-of"
-                | "decimal-format"
                 | "element"
                 | "fallback"
                 | "for-each"
                 | "if"
-                | "import"
-                | "include"
-                | "key"
                 | "message"
-                | "namespace-alias"
                 | "number"
                 | "otherwise"
-                | "output"
-                | "param"
-                | "preserve-space"
                 | "processing-instruction"
                 | "sort"
-                | "strip-space"
-                | "stylesheet"
-                | "template"
                 | "text"
-                | "transform"
                 | "value-of"
                 | "variable"
                 | "when"
@@ -1385,6 +1429,8 @@ mod tests {
         assert_eq!(&*ret, "_42,857.1");
         let ret = execute!("format-number(-73816.9,'###,###.###')");
         assert_eq!(&*ret, "-73,816.9");
+        let ret = execute!("format-number('', '#.##')");
+        assert_eq!(&*ret, "NaN");
 
         // The expected behavior of this test is questionable.
         // Neither the JDK specification nor the XSLT specification mentions how the system
@@ -1480,6 +1526,36 @@ mod tests {
         assert_eq!(&*ret, "012.345,67");
         let ret = execute!("format-number(-98765.4321,'##0.000,000')", decimal_separator: ',', grouping_separator: '.');
         assert_eq!(&*ret, "-98.765,432");
+
+        let mut expr = compile("format-number($empty, '#.##')").unwrap();
+        expr.xslt_context()
+            .fmts
+            .insert(Default::default(), DecimalFormat::default());
+        expr.add_variable("empty", XPathNodeSet::default().into());
+        let ret = expr.evaluate(Document::new()).unwrap();
+        assert_eq!(ret.as_string().unwrap().as_ref(), "NaN");
+    }
+
+    #[test]
+    fn element_available_function_tests() {
+        let mut expr = compile("element-available('attribute-set')").unwrap();
+        expr.add_namespace("", XML_XSLT_NAMESPACE).unwrap();
+        assert!(
+            !expr
+                .evaluate(Document::new())
+                .unwrap()
+                .as_boolean()
+                .unwrap()
+        );
+
+        let mut expr = compile("element-available('apply-templates')").unwrap();
+        expr.add_namespace("", XML_XSLT_NAMESPACE).unwrap();
+        assert!(
+            expr.evaluate(Document::new())
+                .unwrap()
+                .as_boolean()
+                .unwrap()
+        );
     }
 
     #[test]

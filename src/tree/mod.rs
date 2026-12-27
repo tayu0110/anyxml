@@ -653,8 +653,37 @@ fn compare_document_order(
         return if lp.node_type() != rp.node_type() {
             (lp.node_type() as isize).cmp(&(rp.node_type() as isize))
         } else {
-            lp.core.as_ptr().addr().cmp(&rp.core.as_ptr().addr())
+            lp.generate_id().cmp(&rp.generate_id())
         };
+    }
+
+    // Since the cache may be dirty for nodes that do not belong to the document
+    // tree, apply the optimization only to nodes that belong to the document tree.
+    if left.owner_document().is_document_order_cached()
+        && matches!(lp.node_type(), NodeType::Document)
+    {
+        match (left.get_document_order(), right.get_document_order()) {
+            (Some(l), Some(r)) => return l.cmp(&r),
+            (Some(l), None) => {
+                if matches!(right.node_type(), NodeType::Attribute)
+                    && let Some(re) = right.parent_node().map(Into::<Node<dyn NodeSpec>>::into)
+                    && let Some(r) = re.get_document_order()
+                {
+                    let cmp = l.cmp(&r);
+                    return if cmp.is_ne() { cmp } else { Less };
+                }
+            }
+            (None, Some(r)) => {
+                if matches!(left.node_type(), NodeType::Attribute)
+                    && let Some(le) = left.parent_node().map(Into::<Node<dyn NodeSpec>>::into)
+                    && let Some(l) = le.get_document_order()
+                {
+                    let cmp = l.cmp(&r);
+                    return if cmp.is_ne() { cmp } else { Greater };
+                }
+            }
+            (None, None) => {}
+        }
     }
 
     let mut lp = left.clone();

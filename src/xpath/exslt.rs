@@ -1,4 +1,4 @@
-//! Implementation of the EXSLT(https://exslt.github.io/) additional library.
+//! Implementation of the [EXSLT](https://exslt.github.io/) additional library.
 //!
 //! TODO:
 //! - strings module: str:encode-uri, str:decode-uri
