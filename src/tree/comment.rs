@@ -14,6 +14,8 @@ use crate::{
 /// Comment node spec.
 pub struct CommentSpec {
     data: String,
+    /// Non-negative value if document order is cached, otherwise -1.
+    document_order: i64,
 }
 
 impl NodeSpec for CommentSpec {
@@ -44,7 +46,13 @@ impl Comment {
         if data.contains(|c: char| !XMLVersion::XML10.is_char(c)) {
             return Err(XMLTreeError::UnacceptableCharacter);
         }
-        Ok(Node::create_node(CommentSpec { data }, owner_document))
+        Ok(Node::create_node(
+            CommentSpec {
+                data,
+                document_order: -1,
+            },
+            owner_document,
+        ))
     }
 
     /// The content of this comment.
@@ -86,12 +94,22 @@ impl Comment {
     /// assert!(!text1.is_same_node(text2));
     /// ```
     pub fn deep_copy(&self) -> Self {
+        let document_order = self.core.borrow().spec.document_order;
         Node::create_node(
             CommentSpec {
                 data: self.data().to_owned(),
+                document_order,
             },
             self.owner_document(),
         )
+    }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        let order = self.core.borrow().spec.document_order;
+        (order >= 0).then_some(order as usize)
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        self.core.borrow_mut().spec.document_order = order;
     }
 }
 

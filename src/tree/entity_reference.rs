@@ -11,6 +11,8 @@ pub struct EntityReferenceSpec {
     last_child: Option<Rc<RefCell<NodeCore<dyn NodeSpec>>>>,
 
     name: Rc<str>,
+    /// Non-negative value if document order is cached, otherwise -1.
+    document_order: i64,
 }
 
 impl NodeSpec for EntityReferenceSpec {
@@ -69,6 +71,7 @@ impl EntityReference {
                 first_child: None,
                 last_child: None,
                 name,
+                document_order: -1,
             },
             owner_document,
         )
@@ -85,11 +88,13 @@ impl EntityReference {
     /// to new memory, creating a completely different node. Comparing the source node and
     /// the new node using [`Node::is_same_node`] will always return `false`.
     pub fn deep_copy(&self) -> Self {
+        let document_order = self.core.borrow().spec.document_order;
         Node::create_node(
             EntityReferenceSpec {
                 first_child: None,
                 last_child: None,
                 name: self.name(),
+                document_order,
             },
             self.owner_document(),
         )
@@ -106,6 +111,14 @@ impl EntityReference {
             ret.append_child(child.deep_copy_subtree()?)?;
         }
         Ok(ret)
+    }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        let order = self.core.borrow().spec.document_order;
+        (order >= 0).then_some(order as usize)
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        self.core.borrow_mut().spec.document_order = order;
     }
 }
 

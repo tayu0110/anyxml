@@ -554,22 +554,23 @@ impl Document {
 
         if let Some(document_element) = self.document_element() {
             let mut order = 1;
-            let mut stack = vec![document_element];
+            let mut stack = vec![Node::<dyn NodeSpec>::from(document_element)];
             while let Some(mut now) = stack.pop() {
                 now.set_document_order(order);
                 order += 1;
-                let mut children = now.last_element_child();
+                let mut children = now.last_child();
                 while let Some(ch) = children {
-                    children = ch.previous_element_sibling();
+                    children = ch.previous_sibling();
                     stack.push(ch);
                 }
             }
+            self.core.borrow_mut().spec.order_cached = true;
         }
     }
     pub(crate) fn uncache_document_order(&mut self) {
         self.core.borrow_mut().spec.order_cached = false;
     }
-    pub(super) fn is_document_order_cached(&self) -> bool {
+    pub fn is_document_order_cached(&self) -> bool {
         self.core.borrow().spec.order_cached
     }
 }

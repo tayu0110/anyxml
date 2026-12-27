@@ -637,26 +637,14 @@ fn compare_document_order(
 
     let mut ldepth = 0;
     let mut lp = left.clone();
-    let mut le = None;
     while let Some(par) = lp.parent_node() {
         ldepth += 1;
-        if le.is_none()
-            && let Some(e) = par.as_element()
-        {
-            le = Some(e);
-        }
         lp = par.into();
     }
     let mut rdepth = 0;
     let mut rp = right.clone();
-    let mut re = None;
     while let Some(par) = rp.parent_node() {
         rdepth += 1;
-        if re.is_none()
-            && let Some(e) = par.as_element()
-        {
-            re = Some(e);
-        }
         rp = par.into();
     }
 
@@ -674,41 +662,27 @@ fn compare_document_order(
     if left.owner_document().is_document_order_cached()
         && matches!(lp.node_type(), NodeType::Document)
     {
-        match (left.as_element(), right.as_element()) {
-            (Some(l), Some(r)) => {
-                if let Some(cmp) = l
-                    .get_document_order()
-                    .zip(r.get_document_order())
-                    .map(|(l, r)| l.cmp(&r))
-                {
-                    return cmp;
-                }
-            }
+        match (left.get_document_order(), right.get_document_order()) {
+            (Some(l), Some(r)) => return l.cmp(&r),
             (Some(l), None) => {
-                if let Some(r) = re
-                    && let Some((l, r)) = l.get_document_order().zip(r.get_document_order())
+                if matches!(right.node_type(), NodeType::Attribute)
+                    && let Some(re) = right.parent_node().map(Into::<Node<dyn NodeSpec>>::into)
+                    && let Some(r) = re.get_document_order()
                 {
                     let cmp = l.cmp(&r);
                     return if cmp.is_ne() { cmp } else { Less };
                 }
             }
             (None, Some(r)) => {
-                if let Some(l) = le
-                    && let Some((l, r)) = l.get_document_order().zip(r.get_document_order())
+                if matches!(left.node_type(), NodeType::Attribute)
+                    && let Some(le) = left.parent_node().map(Into::<Node<dyn NodeSpec>>::into)
+                    && let Some(l) = le.get_document_order()
                 {
                     let cmp = l.cmp(&r);
                     return if cmp.is_ne() { cmp } else { Greater };
                 }
             }
-            (None, None) => {
-                if let Some(l) = le
-                    && let Some(r) = re
-                    && let Some((l, r)) = l.get_document_order().zip(r.get_document_order())
-                    && l != r
-                {
-                    return l.cmp(&r);
-                }
-            }
+            (None, None) => {}
         }
     }
 

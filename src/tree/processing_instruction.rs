@@ -12,6 +12,8 @@ use crate::{
 pub struct ProcessingInstructionSpec {
     target: Rc<str>,
     data: Option<Rc<str>>,
+    /// Non-negative value if document order is cached, otherwise -1.
+    document_order: i64,
 }
 
 impl NodeSpec for ProcessingInstructionSpec {
@@ -52,7 +54,11 @@ impl ProcessingInstruction {
             return Err(XMLTreeError::UnacceptableCharacter);
         }
         Ok(Node::create_node(
-            ProcessingInstructionSpec { target, data },
+            ProcessingInstructionSpec {
+                target,
+                data,
+                document_order: -1,
+            },
             owner_document,
         ))
     }
@@ -86,13 +92,23 @@ impl ProcessingInstruction {
     /// assert!(!pi1.is_same_node(pi2));
     /// ```
     pub fn deep_copy(&self) -> Self {
+        let document_order = self.core.borrow().spec.document_order;
         Node::create_node(
             ProcessingInstructionSpec {
                 target: self.target(),
                 data: self.data(),
+                document_order,
             },
             self.owner_document(),
         )
+    }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        let order = self.core.borrow().spec.document_order;
+        (order >= 0).then_some(order as usize)
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        self.core.borrow_mut().spec.document_order = order;
     }
 }
 

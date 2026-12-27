@@ -869,6 +869,30 @@ impl Node<dyn NodeSpec> {
             NodeKind::Text(node) => Ok(node.deep_copy().into()),
         }
     }
+
+    pub(super) fn get_document_order(&self) -> Option<usize> {
+        match self.downcast() {
+            NodeKind::Document(_) => Some(0),
+            NodeKind::Element(e) => e.get_document_order(),
+            NodeKind::CDATASection(c) => c.get_document_order(),
+            NodeKind::Comment(c) => c.get_document_order(),
+            NodeKind::EntityReference(e) => e.get_document_order(),
+            NodeKind::ProcessingInstruction(p) => p.get_document_order(),
+            NodeKind::Text(t) => t.get_document_order(),
+            _ => None,
+        }
+    }
+    pub(super) fn set_document_order(&mut self, order: i64) {
+        match self.downcast() {
+            NodeKind::Element(mut e) => e.set_document_order(order),
+            NodeKind::CDATASection(mut c) => c.set_document_order(order),
+            NodeKind::Comment(mut c) => c.set_document_order(order),
+            NodeKind::EntityReference(mut e) => e.set_document_order(order),
+            NodeKind::ProcessingInstruction(mut p) => p.set_document_order(order),
+            NodeKind::Text(mut t) => t.set_document_order(order),
+            _ => {}
+        }
+    }
 }
 
 impl Node<dyn InternalNodeSpec> {
@@ -1365,10 +1389,22 @@ mod tests {
                         }
                     }
                 } else {
-                    assert_eq!(pre, now.compare_document_order(other.clone()).is_gt());
+                    assert_eq!(
+                        pre,
+                        now.compare_document_order(other.clone()).is_gt(),
+                        "now: {:?}, other: {:?}",
+                        now.node_type(),
+                        other.node_type()
+                    );
                     if let Some(element) = now.as_element() {
                         for att in element.attributes() {
-                            assert_eq!(pre, att.compare_document_order(other.clone()).is_gt());
+                            assert_eq!(
+                                pre,
+                                att.compare_document_order(other.clone()).is_gt(),
+                                "att: {:?}, other: {:?}",
+                                att.node_type(),
+                                other.node_type()
+                            );
                         }
                     }
                     if let Some(element) = other.as_element() {
