@@ -41,6 +41,11 @@ pub struct XSLTContext {
     /// Each key consists of a pair of namespace name and local name—the result of
     /// expanding the `name` attribute—and its value is a pair of `match` and `use`.
     pub keys: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), KeyDef>,
+    /// A cache of the evaluation results of the `key` function.  \
+    /// The result is cached each time the `key` function is executed. Users can reuse
+    /// this cache only if the key definitions with the same name are equivalent and no
+    /// changes have been made to the evaluation document.
+    pub key_cache: KeyCache,
     /// A set of defined `xsl:decimal-format` elements.  \
     /// Each key consists of a pair of namespace name and local name—the result of
     /// expanding the `name` attribute.  \
@@ -63,6 +68,7 @@ impl Default for XSLTContext {
             doc_cache: HashMap::new(),
             stylesheet_base_uri,
             keys: HashMap::new(),
+            key_cache: KeyCache::default(),
             fmts: HashMap::new(),
             parser_config: ParserConfig::default(),
         }
@@ -78,6 +84,16 @@ pub struct KeyDef {
     pub r#match: Box<str>,
     /// "use" attribute.
     pub r#use: Box<str>,
+}
+
+#[derive(Clone, Default)]
+pub struct KeyCache {
+    // key:   (namespace_name, local_name, document_id)
+    // value: key map (key=key_value, value=node)
+    cache: HashMap<
+        (Option<Cow<'static, str>>, Cow<'static, str>, usize),
+        HashMap<String, Vec<Node<dyn NodeSpec>>>,
+    >,
 }
 
 pub(super) fn register_xslt_functions(library: &mut FunctionLibrary) {
@@ -216,18 +232,8 @@ fn key(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPath
     let key = context
         .xslt
         .keys
-        .get(&(namespace, Cow::Borrowed(name)))
+        .get(&(namespace.as_deref().map(Cow::Borrowed), Cow::Borrowed(name)))
         .ok_or(XPathError::UnresolvableKey)?;
-
-    let mut r#match = compile_pattern(&key.r#match)?;
-    let mut r#use = compile(&key.r#use)?;
-    let document = context
-        .node
-        .clone()
-        .ok_or(XPathError::InternalError)?
-        .owner_document();
-    let mut ret = XPathNodeSet::default();
-    let matches = r#match.evaluate(document)?.as_nodeset()?;
     let mut values = match obj {
         XPathObject::NodeSet(ns) => ns
             .iter()
@@ -239,29 +245,69 @@ fn key(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPath
     };
     values.sort_unstable();
     values.dedup();
-    for x in matches {
-        let u = r#use.evaluate(x.clone())?;
-        match u {
-            XPathObject::NodeSet(u) => {
-                if u.iter().map(|u| u.xpath_string_value()).any(|u| {
-                    values
-                        .binary_search_by_key(&u.as_ref(), |s| s.as_str())
-                        .is_ok()
-                }) {
-                    ret.push(x);
-                }
-            }
-            u => {
-                let u = u.as_string()?;
-                if values
-                    .binary_search_by_key(&u.as_ref(), |s| s.as_str())
-                    .is_ok()
-                {
-                    ret.push(x);
+
+    let document = context
+        .node
+        .clone()
+        .ok_or(XPathError::InternalError)?
+        .owner_document();
+
+    let mut ret = XPathNodeSet::default();
+    if let Some(cache) = context.xslt.key_cache.cache.get(&(
+        namespace.as_deref().map(Cow::Borrowed),
+        Cow::Borrowed(name),
+        document.generate_id(),
+    )) {
+        for v in values {
+            if let Some(list) = cache.get(&v) {
+                for l in list {
+                    ret.push(l.clone());
                 }
             }
         }
+    } else {
+        let mut r#match = compile_pattern(&key.r#match)?;
+        let mut r#use = compile(&key.r#use)?;
+        let matches = r#match.evaluate(document.clone())?.as_nodeset()?;
+        let mut cache: HashMap<String, Vec<Node<dyn NodeSpec>>> = HashMap::new();
+        for x in matches {
+            let u = r#use.evaluate(x.clone())?;
+            match u {
+                XPathObject::NodeSet(u) => {
+                    let mut is_match = false;
+                    for u in u {
+                        let key = u.xpath_string_value();
+                        cache.entry(key.clone()).or_default().push(x.clone());
+                        is_match |= values
+                            .binary_search_by_key(&key.as_str(), |s| s.as_str())
+                            .is_ok();
+                    }
+                    if is_match {
+                        ret.push(x);
+                    }
+                }
+                u => {
+                    let u = u.as_string()?;
+                    cache.entry(u.to_string()).or_default().push(x.clone());
+                    if values
+                        .binary_search_by_key(&u.as_ref(), |s| s.as_str())
+                        .is_ok()
+                    {
+                        ret.push(x);
+                    }
+                }
+            }
+        }
+        context.xslt.key_cache.cache.insert(
+            (
+                namespace.map(|ns| Cow::Owned(ns.into_owned())),
+                Cow::Owned(name.to_owned()),
+                document.generate_id(),
+            ),
+            cache,
+        );
     }
+
     ret.sort();
     Ok(ret.into())
 }
