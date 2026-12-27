@@ -494,7 +494,7 @@ impl Document {
     /// the new node using [`Node::is_same_node`] will always return `false`.
     pub fn deep_copy(&self) -> Self {
         let order_cached = self.core.borrow().spec.order_cached;
-        Node::create_node(
+        let mut doc = Node::create_node(
             DocumentSpec {
                 first_child: None,
                 last_child: None,
@@ -507,7 +507,12 @@ impl Document {
                 order_cached,
             },
             self.owner_document(),
-        )
+        );
+        doc.owner_document = doc.core.clone();
+        // Although the cache is invalidated when a node is created,
+        // since a simple copy does not corrupt the cache, the original value is restored.
+        doc.core.borrow_mut().spec.order_cached = order_cached;
+        doc
     }
 
     /// Perform a deep copy on all descendant nodes and construct a tree with the same structure.
@@ -536,6 +541,33 @@ impl Document {
     pub(crate) fn import_node<Spec: NodeSpec + ?Sized>(&self, mut node: Node<Spec>) -> Node<Spec> {
         node.owner_document = self.core.clone();
         node
+    }
+    /// Perform a deep copy of the node and replace the node's document node with itself.
+    ///
+    /// Since [`Node::deep_copy`] and [`Node::deep_copy_subtree`] copy the node as a node
+    /// belonging to its own document node, they detect the addition of nodes and disable
+    /// the document order cache.  \
+    /// This method is intended to prevent that behavior.
+    pub fn import_deep_copied_node(
+        &self,
+        node: Node<dyn NodeSpec>,
+    ) -> Result<Node<dyn NodeSpec>, XMLTreeError> {
+        let order_cached = node.owner_document().core.borrow_mut().spec.order_cached;
+        let ret = node.deep_copy()?;
+        node.owner_document().core.borrow_mut().spec.order_cached = order_cached;
+        Ok(self.import_node(ret))
+    }
+    /// Perform a deep copy of the subtree and replace the node's document node with itself.
+    ///
+    /// The purpose of this method is the same as that of [`Document::import_deep_copied_node`].
+    pub fn import_deep_copied_subtree(
+        &self,
+        node: Node<dyn NodeSpec>,
+    ) -> Result<Node<dyn NodeSpec>, XMLTreeError> {
+        let order_cached = node.owner_document().core.borrow_mut().spec.order_cached;
+        let ret = node.deep_copy_subtree()?;
+        node.owner_document().core.borrow_mut().spec.order_cached = order_cached;
+        Ok(self.import_node(ret))
     }
 
     /// Cache the document order between nodes.
