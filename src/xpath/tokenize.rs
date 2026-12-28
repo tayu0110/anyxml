@@ -5,6 +5,7 @@ use crate::{
     xpath::{Axis, XPathCompileError},
 };
 
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Token<'a> {
     /// '('
     OpenParenthesis,
@@ -76,6 +77,31 @@ pub(super) enum Token<'a> {
     VariableReference(&'a str),
 }
 
+impl Token<'_> {
+    fn is_operator(&self) -> bool {
+        use Token::*;
+
+        matches!(
+            self,
+            And | Or
+                | Mod
+                | Div
+                | Mul
+                | Slash
+                | DoubleSlash
+                | Union
+                | Plus
+                | Minus
+                | Equal
+                | NotEqual
+                | Less
+                | LessOrEqual
+                | Greater
+                | GreaterOrEqual
+        )
+    }
+}
+
 pub(super) fn tokenize(mut expr: &str) -> Result<Vec<Token<'_>>, XPathCompileError> {
     let mut ret = vec![];
     skip_whitespace(&mut expr);
@@ -119,7 +145,7 @@ fn pop_expr_token<'a>(
         [b')', ..] => skip_and_return!(1, Token::CloseParenthesis),
         [b'[', ..] => skip_and_return!(1, Token::OpenBracket),
         [b']', ..] => skip_and_return!(1, Token::CloseBracket),
-        [b'.', b'.', ..] => skip_and_return!(2, Token::DoubleColon),
+        [b'.', b'.', ..] => skip_and_return!(2, Token::DoubleDots),
         [b'.', b'0'..=b'9', ..] => {
             let mut s = &expr[1..];
             parse_digits(&mut s)?;
@@ -162,12 +188,13 @@ fn pop_expr_token<'a>(
         [b'0'..=b'9', ..] => {
             let mut s = *expr;
             let mut digits = parse_digits(&mut s)?;
-            if let Some(mut rem) = s.strip_prefix('.')
-                && parse_digits(&mut rem).is_ok()
-            {
-                let len = expr.len() - rem.len();
-                digits = &expr[..len];
+            if let Some(mut rem) = s.strip_prefix('.') {
                 s = rem;
+                if parse_digits(&mut rem).is_ok() {
+                    let len = expr.len() - rem.len();
+                    digits = &expr[..len];
+                    s = rem;
+                }
             }
 
             *expr = s;
@@ -180,6 +207,7 @@ fn pop_expr_token<'a>(
             // "If there is a preceding token and the preceding token is not one of '@', '::',
             // '(', '[', ',' or an Operator, then a * must be recognized as a MultiplyOperator
             // and an NCName must be recognized as an OperatorName."
+            *expr = &expr[1..];
             if let Some(last) = ret.last()
                 && !matches!(
                     last,
@@ -189,6 +217,7 @@ fn pop_expr_token<'a>(
                         | Token::OpenBracket
                         | Token::Comma
                 )
+                && !last.is_operator()
             {
                 Token::Mul
             } else {
@@ -209,8 +238,10 @@ fn pop_expr_token<'a>(
                         | Token::OpenBracket
                         | Token::Comma
                 )
+                && !last.is_operator()
             {
                 // Operator(OperatorName)
+                *expr = s;
                 match ncname {
                     "and" => Token::And,
                     "or" => Token::Or,

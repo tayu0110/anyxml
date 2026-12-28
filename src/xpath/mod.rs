@@ -593,13 +593,8 @@ impl XPathExpression {
             XPathSyntaxTree::Literal(ref literal) => {
                 self.context.push_object(literal.clone().into());
             }
-            XPathSyntaxTree::Number(ref number) => {
-                self.context.push_object(
-                    number
-                        .parse::<f64>()
-                        .map_err(|_| XPathError::WrongTypeConversion)?
-                        .into(),
-                );
+            XPathSyntaxTree::Number(number) => {
+                self.context.push_object(number.into());
             }
             XPathSyntaxTree::VariableReference(ref reference) => {
                 self.context
@@ -1419,7 +1414,7 @@ enum XPathSyntaxTree {
     Remainder(usize, usize),
     Negation(usize),
     Literal(Box<str>),
-    Number(Box<str>),
+    Number(f64),
     VariableReference(Box<str>),
 }
 

@@ -12,8 +12,9 @@ use crate::{
     uri::URIString,
     xpath::{
         Axis, FunctionLibrary, NodeTest, XPathCompileError, XPathContext, XPathError,
-        XPathExpression, XPathNodeSet, XPathObject, XPathSyntaxTree, compile, parse_literal,
-        parse_node_test, parse_predicate, skip_whitespaces,
+        XPathExpression, XPathNodeSet, XPathObject, XPathSyntaxTree, compile, parse_node_test,
+        parse_predicate,
+        tokenize::{Token, tokenize},
     },
 };
 
@@ -552,11 +553,12 @@ fn function_available(
 ///
 /// # Reference
 /// - [5.2 Patterns](https://www.w3.org/TR/xslt-10/#patterns)
-pub fn compile_pattern(mut pattern: &str) -> Result<XPathExpression, XPathCompileError> {
+pub fn compile_pattern(pattern: &str) -> Result<XPathExpression, XPathCompileError> {
+    let token = tokenize(pattern)?;
+    let mut token = token.as_slice();
     let mut tree = vec![];
-    let root = parse_pattern(&mut pattern, &mut tree)?;
-    skip_whitespaces(&mut pattern);
-    if !pattern.is_empty() {
+    let root = parse_pattern(&mut token, &mut tree)?;
+    if !token.is_empty() {
         return Err(XPathCompileError::ExpressionNotTerminated);
     }
 
@@ -570,49 +572,44 @@ pub fn compile_pattern(mut pattern: &str) -> Result<XPathExpression, XPathCompil
 }
 
 /// [Pattern](https://www.w3.org/TR/xslt-10/#NT-Pattern)
-fn parse_pattern(
-    pattern: &mut &str,
+fn parse_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
     let mut left = parse_location_path_pattern(pattern, tree)?;
-    skip_whitespaces(pattern);
-    while let Some(pat) = pattern.strip_prefix('|') {
+    while let Some(pat) = pattern.strip_prefix(&[Token::Union]) {
         *pattern = pat;
         let right = parse_location_path_pattern(pattern, tree)?;
         let new = XPathSyntaxTree::Union(left, right);
         left = tree.len();
         tree.push(new);
-        skip_whitespaces(pattern);
     }
     Ok(left)
 }
 
 /// [LocationPathPattern](https://www.w3.org/TR/xslt-10/#NT-LocationPathPattern)
-fn parse_location_path_pattern(
-    pattern: &mut &str,
+fn parse_location_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    if pattern.starts_with('/') {
+    if matches!(pattern, [Token::Slash | Token::DoubleSlash, ..]) {
         parse_absolute_location_path_pattern(pattern, tree)
-    } else if pattern.starts_with("id") || pattern.starts_with("key") {
+    } else if matches!(pattern, [Token::FunctionName(_), ..]) {
         parse_id_key_pattern(pattern, tree)
     } else {
         parse_relative_path_pattern(pattern, tree, true)
     }
 }
-fn parse_absolute_location_path_pattern(
-    pattern: &mut &str,
+fn parse_absolute_location_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    *pattern = pattern
-        .strip_prefix('/')
-        .ok_or(XPathCompileError::InvalidAbsoluteLocationPath)?;
     let root = tree.len();
     tree.push(XPathSyntaxTree::LocationPathRoot);
 
-    if let Some(rem) = pattern.strip_prefix('/') {
+    if let Some(rem) = pattern.strip_prefix(&[Token::Slash]) {
+        *pattern = rem;
+    } else if let Some(rem) = pattern.strip_prefix(&[Token::DoubleSlash]) {
         // '//' is equal to '/descendant-or-self::node()'
 
         *pattern = rem;
@@ -639,13 +636,19 @@ fn parse_absolute_location_path_pattern(
     // RelativeLocationPath starts with Step,
     // and Step starts with AxisSpecifier, NodeTest or AbbreviatedStep ('.', '..').
 
-    skip_whitespaces(pattern);
-    if pattern.starts_with(|c: char| {
-        // '*'              : NameTest
-        // '@'              : AbbreviatedAxisSpecifier
-        // NameStartChar    : NameTest, AxisName
-        matches!(c, '*' | '@') || (c != ':' && XMLVersion::default().is_name_start_char(c))
-    }) {
+    if !pattern.is_empty()
+        && matches!(
+            pattern[0],
+            Token::Dot
+                | Token::DoubleDots
+                | Token::At
+                | Token::AxisName(_)
+                | Token::AnyName
+                | Token::AnyLocalName(_)
+                | Token::QName(_)
+                | Token::NodeType(_)
+        )
+    {
         let right = parse_relative_path_pattern(pattern, tree, false)?;
         let new = XPathSyntaxTree::Slash(root, right);
         let ret = tree.len();
@@ -657,47 +660,45 @@ fn parse_absolute_location_path_pattern(
 }
 
 /// [IdKeyPattern](https://www.w3.org/TR/xslt-10/#NT-IdKeyPattern)
-fn parse_id_key_pattern(
-    pattern: &mut &str,
+fn parse_id_key_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    let node = if let Some(pat) = pattern.strip_prefix("id") {
-        *pattern = pat;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix('(') else {
+    let node = if let Some(pat) = pattern.strip_prefix(&[Token::FunctionName("id")]) {
+        *pattern = pat
+            .strip_prefix(&[Token::OpenParenthesis])
+            .ok_or(XPathCompileError::InvalidFunctionCall)?;
+        let [Token::Literal(lit), ..] = **pattern else {
             return Err(XPathCompileError::InvalidFunctionCall);
         };
-        *pattern = pat;
-        let arg = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(')') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
+        let arg = tree.len();
+        tree.push(XPathSyntaxTree::Literal(lit.into()));
+        *pattern = pattern[1..]
+            .strip_prefix(&[Token::CloseParenthesis])
+            .ok_or(XPathCompileError::InvalidFunctionCall)?;
         XPathSyntaxTree::FunctionCall {
             name: "id".into(),
             arguments: vec![arg],
         }
-    } else if let Some(pat) = pattern.strip_prefix("key") {
-        *pattern = pat;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix('(') else {
+    } else if let Some(pat) = pattern.strip_prefix(&[Token::FunctionName("key")]) {
+        *pattern = pat
+            .strip_prefix(&[Token::OpenParenthesis])
+            .ok_or(XPathCompileError::InvalidFunctionCall)?;
+        let [
+            Token::Literal(lit0),
+            Token::Comma,
+            Token::Literal(lit1),
+            Token::CloseParenthesis,
+            ..,
+        ] = **pattern
+        else {
             return Err(XPathCompileError::InvalidFunctionCall);
         };
-        *pattern = pat;
-        let left = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(',') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        let right = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(')') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
+        let left = tree.len();
+        tree.push(XPathSyntaxTree::Literal(lit0.into()));
+        let right = tree.len();
+        tree.push(XPathSyntaxTree::Literal(lit1.into()));
+        *pattern = &pattern[4..];
         XPathSyntaxTree::FunctionCall {
             name: "key".into(),
             arguments: vec![left, right],
@@ -709,7 +710,7 @@ fn parse_id_key_pattern(
     let mut left = tree.len();
     tree.push(node);
 
-    let node = if let Some(pat) = pattern.strip_prefix("//") {
+    let node = if let Some(pat) = pattern.strip_prefix(&[Token::DoubleSlash]) {
         // '//' is equal to '/descendant-or-self::node()'
 
         *pattern = pat;
@@ -725,7 +726,7 @@ fn parse_id_key_pattern(
         tree.push(new);
         let right = parse_step_pattern(pattern, tree, false)?;
         XPathSyntaxTree::Slash(left, right)
-    } else if let Some(pat) = pattern.strip_prefix('/') {
+    } else if let Some(pat) = pattern.strip_prefix(&[Token::Slash]) {
         *pattern = pat;
         let right = parse_step_pattern(pattern, tree, false)?;
         XPathSyntaxTree::Slash(left, right)
@@ -739,18 +740,17 @@ fn parse_id_key_pattern(
 }
 
 /// [RelativePathPattern](https://www.w3.org/TR/xslt-10/#NT-RelativePathPattern)
-fn parse_relative_path_pattern(
-    pattern: &mut &str,
+fn parse_relative_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
     is_first_step: bool,
 ) -> Result<usize, XPathCompileError> {
     let mut left = parse_step_pattern(pattern, tree, is_first_step)?;
-    skip_whitespaces(pattern);
-    while let Some(rem) = pattern.strip_prefix('/') {
-        let new = if let Some(rem) = rem.strip_prefix('/') {
+    while let [tok @ (Token::Slash | Token::DoubleSlash), ..] = *pattern {
+        *pattern = &pattern[1..];
+        let new = if matches!(tok, Token::DoubleSlash) {
             // '//' is equal to '/descendant-or-self::node()'
 
-            *pattern = rem;
             let right = tree.len();
             tree.push(XPathSyntaxTree::Step {
                 first: false,
@@ -764,52 +764,49 @@ fn parse_relative_path_pattern(
             let right = parse_step_pattern(pattern, tree, false)?;
             XPathSyntaxTree::Slash(left, right)
         } else {
-            *pattern = rem;
             let right = parse_step_pattern(pattern, tree, false)?;
             XPathSyntaxTree::Slash(left, right)
         };
         left = tree.len();
         tree.push(new);
-        skip_whitespaces(pattern);
     }
     Ok(left)
 }
 
 /// [StepPattern](https://www.w3.org/TR/xslt-10/#NT-StepPattern)
-fn parse_step_pattern(
-    pattern: &mut &str,
+fn parse_step_pattern<'a>(
+    pattern: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
     is_first_step: bool,
 ) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    if let Some(rem) = pattern.strip_prefix('.') {
+    if let Some(rem) = pattern.strip_prefix(&[Token::DoubleDots]) {
         // AbbreviatedStep
 
+        *pattern = rem;
         let ret = tree.len();
-        if let Some(rem) = rem.strip_prefix('.') {
-            *pattern = rem;
-            tree.push(XPathSyntaxTree::Step {
-                first: is_first_step,
-                axis: Axis::Parent,
-                node_test: Arc::new(NodeTest::Node),
-                predicate: usize::MAX,
-            });
-        } else {
-            *pattern = rem;
-            tree.push(XPathSyntaxTree::Step {
-                first: is_first_step,
-                axis: Axis::SelfNode,
-                node_test: Arc::new(NodeTest::Node),
-                predicate: usize::MAX,
-            });
-        };
+        tree.push(XPathSyntaxTree::Step {
+            first: is_first_step,
+            axis: Axis::Parent,
+            node_test: Arc::new(NodeTest::Node),
+            predicate: usize::MAX,
+        });
+        return Ok(ret);
+    } else if let Some(rem) = pattern.strip_prefix(&[Token::Dot]) {
+        *pattern = rem;
+        let ret = tree.len();
+        tree.push(XPathSyntaxTree::Step {
+            first: is_first_step,
+            axis: Axis::SelfNode,
+            node_test: Arc::new(NodeTest::Node),
+            predicate: usize::MAX,
+        });
         return Ok(ret);
     }
 
     // Step
 
     let axis = parse_child_or_attribute_axis_specifier(pattern)?;
-    let node_test = parse_node_test(pattern, tree)?;
+    let node_test = parse_node_test(pattern)?;
 
     let mut prev = tree.len();
     let ret = prev;
@@ -820,8 +817,7 @@ fn parse_step_pattern(
         predicate: usize::MAX,
     });
 
-    skip_whitespaces(pattern);
-    while pattern.starts_with('[') {
+    while pattern.starts_with(&[Token::OpenBracket]) {
         let expression = parse_predicate(pattern, tree)?;
         let new = XPathSyntaxTree::Predicate {
             expression,
@@ -835,35 +831,27 @@ fn parse_step_pattern(
         }
         prev = nt;
         tree.push(new);
-        skip_whitespaces(pattern);
     }
     Ok(ret)
 }
 
 /// [ChildOrAttributeAxisSpecifier](https://www.w3.org/TR/xslt-10/#NT-ChildOrAttributeAxisSpecifier)
-fn parse_child_or_attribute_axis_specifier(pattern: &mut &str) -> Result<Axis, XPathCompileError> {
-    skip_whitespaces(pattern);
-    let (mut rem, axis) = if let Some(rem) = pattern.strip_prefix('@') {
-        *pattern = rem;
-        return Ok(Axis::Attribute);
-    } else if let Some(rem) = pattern.strip_prefix("attribute") {
-        (rem, Axis::Attribute)
-    } else if let Some(rem) = pattern.strip_prefix("child") {
-        (rem, Axis::Child)
-    } else {
-        return Ok(Axis::Child);
-    };
-
-    skip_whitespaces(&mut rem);
-    if let Some(rem) = rem.strip_prefix("::") {
-        // Only when `::` follows an AxisName is it considered a match
-        // for that specific AxisName.
-        *pattern = rem;
-        Ok(axis)
-    } else {
-        // If it is not a specific AxisName, `child` is considered omitted
-        // (i.e., it is considered to match an AbbreviatedAxisSpecifier).
-        Ok(Axis::Child)
+fn parse_child_or_attribute_axis_specifier<'a>(
+    pattern: &mut &[Token<'a>],
+) -> Result<Axis, XPathCompileError> {
+    match **pattern {
+        [Token::AxisName(axis), Token::DoubleColon, ..] => {
+            if !matches!(axis, Axis::Attribute | Axis::Child) {
+                return Err(XPathCompileError::InvalidNodeTest);
+            }
+            *pattern = &pattern[2..];
+            Ok(axis)
+        }
+        [Token::At, ..] => {
+            *pattern = &pattern[1..];
+            Ok(Axis::Attribute)
+        }
+        _ => Ok(Axis::Child),
     }
 }
 
