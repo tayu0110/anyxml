@@ -58,6 +58,7 @@ mod exslt;
 mod function;
 mod ops;
 mod step;
+mod tokenize;
 mod xslt;
 
 use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::Arc};
@@ -1174,6 +1175,7 @@ pub enum XPathCompileError {
     InvalidPredicate,
     InvalidFunctionCall,
     InvalidFunctionName,
+    InvalidOperator,
     InvalidPrimaryExpr,
     InvalidLiteral,
     InvalidNumber,
