@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
 use crate::xpath::{
-    Axis, NodeTest, XPathCompileError, XPathContext, XPathExpression, XPathSyntaxTree,
-    register_exslt_functions,
+    Axis, NodeTest, XPathCompileError, XPathExpression, XPathSyntaxTree,
     tokenize::{Token, tokenize},
-    xslt::register_xslt_functions,
 };
 
 /// Compile `xpath` as a XPath expression.
@@ -24,16 +22,7 @@ pub fn compile(xpath: &str) -> Result<XPathExpression, XPathCompileError> {
     // Optimization will not be implemented yet.
     // For now, the priority is correct operation over performance.
 
-    let mut context = XPathContext::default();
-    assert_eq!(context.size, 1);
-    assert_eq!(context.position, 1);
-    register_xslt_functions(&mut context.functions);
-    register_exslt_functions(&mut context.functions);
-    Ok(XPathExpression {
-        root,
-        tree,
-        context,
-    })
+    Ok(XPathExpression::from_syntax_tree(root, tree))
 }
 
 /// ```text

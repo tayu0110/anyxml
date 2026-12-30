@@ -8,7 +8,7 @@ use crate::{
     XMLVersion,
     error::XMLError,
     sax::{ParserConfig, XMLReader},
-    tree::{Document, Node, TreeBuildHandler, node::NodeSpec},
+    tree::{Document, Node, NodeType, TreeBuildHandler, node::NodeSpec},
     uri::URIString,
     xpath::{
         Axis, FunctionLibrary, NodeTest, XPathCompileError, XPathContext, XPathError,
@@ -543,6 +543,294 @@ fn function_available(
         context.functions.get(None, &qname).is_ok()
     };
     Ok(ret.into())
+}
+
+pub struct XSLTPattern {
+    context: Box<XPathContext>,
+    branches: Vec<XSLTPatternBranch>,
+}
+
+impl XSLTPattern {
+    pub fn is_match(&mut self, node: Node<dyn NodeSpec>) -> bool {
+        self.branches
+            .iter_mut()
+            .any(|branch| branch.is_match(node.clone(), &mut self.context))
+    }
+
+    pub fn match_decendants(&mut self, node: Node<dyn NodeSpec>) -> Vec<Node<dyn NodeSpec>> {
+        let mut ret = vec![];
+        for branch in &mut self.branches {
+            ret.extend(branch.match_decendants(node.clone(), &mut self.context));
+        }
+        ret.sort_unstable_by_key(|node| node.generate_id());
+        ret.dedup_by_key(|node| node.generate_id());
+        ret
+    }
+
+    pub fn compute_priority(&mut self, node: Node<dyn NodeSpec>) -> Option<f64> {
+        let mut ret = None;
+        for branch in &mut self.branches {
+            if branch.is_match(node.clone(), &mut self.context) {
+                let ret = ret.get_or_insert(f64::MIN);
+                *ret = branch.compute_priority().max(*ret);
+            }
+        }
+        ret
+    }
+}
+
+struct XSLTPatternBranch {
+    steps: Vec<PatternStep>,
+}
+
+impl XSLTPatternBranch {
+    fn is_match(&mut self, node: Node<dyn NodeSpec>, context: &mut XPathContext) -> bool {
+        let mut now = Some(node.clone());
+        let mut state = vec![self.steps.len() - 1];
+        while let Some(node) = now {
+            if matches!(node.node_type(), NodeType::EntityReference) {
+                now = node.parent_node().map(From::from);
+                continue;
+            }
+            let mut new_state = vec![];
+            for state in state {
+                match self.steps[state] {
+                    PatternStep::Root => {
+                        if matches!(node.node_type(), NodeType::Document) {
+                            return true;
+                        }
+                    }
+                    PatternStep::Test {
+                        ref axis,
+                        ref node_test,
+                        ref mut predicate,
+                    } => {
+                        let principal = match axis {
+                            Axis::DescendantOrSelf => {
+                                // Since `descendant-or-self` never appears anywhere other than `//`,
+                                // it is possible to be safely assume that `node_test` is always a
+                                // `Node` and `predicate` is always empty.
+                                assert!(matches!(node_test, NodeTest::Node));
+                                assert!(predicate.is_empty());
+                                new_state.push(state);
+                                new_state.push(state - 1);
+                                continue;
+                            }
+                            Axis::Attribute => {
+                                if !matches!(node.node_type(), NodeType::Attribute) {
+                                    continue;
+                                }
+                                NodeType::Attribute
+                            }
+                            Axis::Child => NodeType::Element,
+                            _ => unreachable!("axis: {axis:?}"),
+                        };
+                        if !node_test.match_node(&node, principal, &context.namespaces) {
+                            continue;
+                        }
+                        if predicate.is_empty() {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                            continue;
+                        }
+
+                        let mut nodeset = match principal {
+                            NodeType::Attribute => {
+                                if let Some(att) = node.as_attribute()
+                                    && let Some(elem) = att.owner_element()
+                                {
+                                    elem.attributes()
+                                        .filter(|att| {
+                                            node_test.match_attribute(
+                                                att,
+                                                true,
+                                                &context.namespaces,
+                                            )
+                                        })
+                                        .map(Node::<dyn NodeSpec>::from)
+                                        .collect::<Vec<_>>()
+                                } else {
+                                    continue;
+                                }
+                            }
+                            NodeType::Element => collect_sibling(node.clone(), |node| {
+                                node_test.match_node(&node, principal, &context.namespaces)
+                            }),
+                            _ => unreachable!(),
+                        };
+
+                        for expr in predicate {
+                            if nodeset.is_empty() {
+                                break;
+                            }
+                            expr.context = std::mem::take(context);
+                            let mut new_nodeset = vec![];
+                            let size = nodeset.len().try_into().unwrap();
+                            for (i, node) in nodeset.into_iter().enumerate() {
+                                let pos = (i + 1).try_into().unwrap();
+                                expr.set_context_position_and_size(pos, size).unwrap();
+                                let ret = match expr.evaluate(node.clone()) {
+                                    Ok(XPathObject::Number(ret)) => ret == pos.get() as f64,
+                                    Ok(obj) => obj.as_boolean().is_ok_and(|f| f),
+                                    Err(_) => false,
+                                };
+                                if ret {
+                                    new_nodeset.push(node);
+                                }
+                            }
+                            nodeset = new_nodeset;
+                            *context = std::mem::take(&mut expr.context);
+                        }
+                        if nodeset.iter().any(|n| node.is_same_node(n)) {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                        }
+                    }
+                    PatternStep::Id { ref id } => {
+                        if let Some(elem) = node.as_element()
+                            && elem
+                                .attributes()
+                                .any(|att| att.is_id() && att.value().as_str() == id.as_ref())
+                        {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                        }
+                    }
+                    PatternStep::Key { ref key, ref value } => {
+                        todo!()
+                    }
+                };
+            }
+            if new_state.is_empty() {
+                return false;
+            }
+            new_state.sort_unstable();
+            new_state.dedup();
+            state = new_state;
+            now = node.parent_node().map(From::from);
+        }
+        false
+    }
+
+    fn match_decendants(
+        &mut self,
+        node: Node<dyn NodeSpec>,
+        context: &mut XPathContext,
+    ) -> Vec<Node<dyn NodeSpec>> {
+        let mut ret = vec![];
+        if let Some(elem) = node.as_element() {
+            ret.extend(
+                elem.attributes()
+                    .map(Node::<dyn NodeSpec>::from)
+                    .filter(|att| self.is_match(att.clone(), context)),
+            );
+        }
+        let mut children = node.first_child();
+        while let Some(child) = children {
+            if let Some(first) = child.first_child() {
+                children = Some(first);
+            } else if let Some(next) = child.next_sibling() {
+                children = Some(next);
+            } else {
+                children = child
+                    .parent_node()
+                    .filter(|p| !node.is_same_node(p))
+                    .map(From::from);
+            }
+            if self.is_match(child.clone(), context) {
+                ret.push(child.clone());
+            }
+            if let Some(elem) = child.as_element() {
+                ret.extend(
+                    elem.attributes()
+                        .map(Node::<dyn NodeSpec>::from)
+                        .filter(|att| self.is_match(att.clone(), context)),
+                );
+            }
+        }
+        ret
+    }
+
+    fn compute_priority(&self) -> f64 {
+        todo!()
+    }
+}
+
+fn collect_sibling(
+    node: Node<dyn NodeSpec>,
+    pred: impl Fn(Node<dyn NodeSpec>) -> bool,
+) -> Vec<Node<dyn NodeSpec>> {
+    let mut ret = vec![node.clone()];
+    let mut prev = node.previous_sibling();
+    let mut depth = 0;
+    while let Some(n) = prev {
+        if pred(n.clone()) {
+            ret.push(n.clone());
+        }
+        if matches!(n.node_type(), NodeType::EntityReference)
+            && let Some(last) = n.last_child()
+        {
+            depth += 1;
+            prev = Some(last);
+        } else if let Some(p) = n.previous_sibling() {
+            prev = Some(p);
+        } else if depth > 0
+            && let Some(p) = n.parent_node()
+        {
+            depth -= 1;
+            prev = p.previous_sibling();
+        } else {
+            break;
+        }
+    }
+    assert_eq!(depth, 0);
+    ret.reverse();
+
+    let mut next = node.next_sibling();
+    while let Some(n) = next {
+        if pred(n.clone()) {
+            ret.push(n.clone());
+        }
+        if matches!(n.node_type(), NodeType::EntityReference)
+            && let Some(first) = n.first_child()
+        {
+            depth += 1;
+            next = Some(first);
+        } else if let Some(n) = n.next_sibling() {
+            next = Some(n);
+        } else if depth > 0
+            && let Some(p) = n.parent_node()
+        {
+            depth -= 1;
+            next = p.next_sibling();
+        } else {
+            break;
+        }
+    }
+
+    ret
+}
+
+enum PatternStep {
+    Root,
+    Test {
+        axis: Axis,
+        node_test: NodeTest,
+        predicate: Vec<XPathExpression>,
+    },
+    Id {
+        id: Box<str>,
+    },
+    Key {
+        key: Box<str>,
+        value: Box<str>,
+    },
 }
 
 /// Compile `pattern` as a XSLT pattern.

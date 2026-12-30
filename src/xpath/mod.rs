@@ -65,7 +65,9 @@ use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::
 
 pub use compile::*;
 pub use exslt::*;
-pub use xslt::{DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
+pub use xslt::{
+    DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, XSLTPattern, compile_pattern,
+};
 
 use crate::{
     XML_NS_NAMESPACE, XML_XML_NAMESPACE, XMLVersion,
@@ -77,7 +79,7 @@ use crate::{
         node::NodeSpec,
     },
     uri::URIStr,
-    xpath::{function::FunctionLibrary, step::location_step},
+    xpath::{function::FunctionLibrary, step::location_step, xslt::register_xslt_functions},
 };
 
 /// XPath error codes.
@@ -228,6 +230,19 @@ pub struct XPathExpression {
 }
 
 impl XPathExpression {
+    fn from_syntax_tree(root: usize, tree: Vec<XPathSyntaxTree>) -> Self {
+        let mut context = XPathContext::default();
+        assert_eq!(context.size, 1);
+        assert_eq!(context.position, 1);
+        register_xslt_functions(&mut context.functions);
+        register_exslt_functions(&mut context.functions);
+        XPathExpression {
+            root,
+            tree,
+            context,
+        }
+    }
+
     /// Evaluate the precompiled XPath expression with `context_node` as the initial context node.
     ///
     /// If successfully executed, it returns an [`XPathObject`] representing the evaluation
@@ -703,7 +718,9 @@ impl XPathExpression {
 /// # Rerefence
 /// - [1 Introduction](https://www.w3.org/TR/1999/REC-xpath-19991116/#section-Introduction)
 ///
-/// > Expression evaluation occurs with respect to a context. XSLT and XPointer specify how the context is determined for XPath expressions used in XSLT and XPointer respectively. The context consists of:
+/// > Expression evaluation occurs with respect to a context. XSLT and XPointer specify how
+/// > the context is determined for XPath expressions used in XSLT and XPointer respectively.
+/// > The context consists of:
 /// >   - a node (the context node)
 /// >   - a pair of non-zero positive integers (the context position and the context size)
 /// >   - a set of variable bindings
@@ -753,7 +770,9 @@ impl Default for XPathContext {
 /// # Reference
 /// - [1 Introduction](https://www.w3.org/TR/1999/REC-xpath-19991116/#section-Introduction)
 ///
-/// > The primary syntactic construct in XPath is the expression. An expression matches the production Expr. An expression is evaluated to yield an object, which has one of the following four basic types:
+/// > The primary syntactic construct in XPath is the expression. An expression matches the
+/// > production Expr. An expression is evaluated to yield an object, which has one of the
+/// > following four basic types:
 /// >   - node-set (an unordered collection of nodes without duplicates)
 /// >   - boolean (true or false)
 /// >   - number (a floating-point number)
