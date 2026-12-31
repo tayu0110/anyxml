@@ -551,6 +551,19 @@ pub struct XSLTPattern {
 }
 
 impl XSLTPattern {
+    /// Add a namespace binding.
+    ///
+    /// If the prefix is empty or not an NCName, return [`Err`].
+    pub fn add_namespace(&mut self, prefix: &str, namespace_name: &str) -> Result<(), XPathError> {
+        self.context.namespaces.insert(prefix, namespace_name)
+    }
+
+    /// Get the mutable XSLT context.
+    pub fn xslt_context(&mut self) -> &mut XSLTContext {
+        &mut self.context.xslt
+    }
+
+    /// Check whether `node` matches to this pattern.
     pub fn is_match(&mut self, node: Node<dyn NodeSpec>) -> bool {
         self.branches
             .iter_mut()
