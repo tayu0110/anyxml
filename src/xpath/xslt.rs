@@ -625,6 +625,12 @@ impl XSLTPatternBranch {
                                 // `Node` and `predicate` is always empty.
                                 assert!(matches!(node_test, NodeTest::Node));
                                 assert!(predicate.is_empty());
+                                if matches!(
+                                    node.node_type(),
+                                    NodeType::Attribute | NodeType::Namespace
+                                ) {
+                                    continue;
+                                }
                                 new_state.push(state);
                                 new_state.push(state - 1);
                                 continue;
@@ -635,7 +641,15 @@ impl XSLTPatternBranch {
                                 }
                                 NodeType::Attribute
                             }
-                            Axis::Child => NodeType::Element,
+                            Axis::Child => {
+                                if matches!(
+                                    node.node_type(),
+                                    NodeType::Attribute | NodeType::Namespace
+                                ) {
+                                    continue;
+                                }
+                                NodeType::Element
+                            }
                             _ => unreachable!("axis: {axis:?}"),
                         };
                         if !node_test.match_node(&node, principal, &context.namespaces) {
@@ -758,7 +772,9 @@ impl XSLTPatternBranch {
         }
         let mut children = node.first_child();
         while let Some(child) = children {
-            if let Some(first) = child.first_child() {
+            if !matches!(child.node_type(), NodeType::DocumentType)
+                && let Some(first) = child.first_child()
+            {
                 children = Some(first);
             } else if let Some(next) = child.next_sibling() {
                 children = Some(next);
@@ -766,7 +782,7 @@ impl XSLTPatternBranch {
                 children = child
                     .parent_node()
                     .filter(|p| !node.is_same_node(p))
-                    .map(From::from);
+                    .and_then(|p| p.next_sibling());
             }
             if self.is_match(child.clone(), context) {
                 ret.push(child.clone());
@@ -1796,5 +1812,77 @@ mod tests {
         compile_pattern("div[@class=\"appendix\"]//p").unwrap();
         compile_pattern("@class").unwrap();
         compile_pattern("@*").unwrap();
+    }
+
+    #[test]
+    fn pattern_matching_tests() {
+        const XML: &str = r#"<doc><?pi-a?>
+            <title>Document Title</title>
+            <chapter>
+                <title>Chapter Title</title>
+                <section>
+                    <title>Section Title</title>
+                    <para>This is a test.</para>
+                    <note>This is a note.</note>
+                </section>
+                <section>
+                    <title><?pi-b?>Another Section Title</title>
+                    <para>This is <emph>another</emph> test.</para>
+                    <note>This is another note.</note>
+                </section>
+            </chapter>
+            <appendix xml:id="W11" class="hoge">
+                <olist>
+                    <item>appendix A</item>
+                    <item>appendix B</item>
+                </olist>
+                <section>
+                    <para>This is an appendix note.</para>
+                    <para>This ia another appendix note.</para>
+                </section>
+            </appendix>
+        </doc>"#;
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(XML, None).unwrap();
+        let doc = reader.handler.document;
+        let node = Node::<dyn NodeSpec>::from(doc);
+
+        let mut p = compile_pattern("para").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 4);
+        let mut p = compile_pattern("*").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 20);
+        let mut p = compile_pattern("chapter|appendix").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("olist/item").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("appendix//para").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("/").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 0);
+        assert!(p.is_match(node.clone()));
+        let mut p = compile_pattern("text()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 39);
+        let mut p = compile_pattern("processing-instruction()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("node()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 61);
+        let mut p = compile_pattern("id(\"W11\")").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("para[1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 3);
+        let mut p = compile_pattern("*[position()=1 and self::para]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("para[last()=1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("items/item[position()>1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 0);
+        let mut p = compile_pattern("item[position() mod 2 = 1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("@class").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("@*").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
     }
 }
