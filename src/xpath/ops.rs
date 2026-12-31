@@ -195,7 +195,7 @@ mod tests {
         macro_rules! test {
             ($xpath:expr, $f:literal) => {
                 let mut expr = compile($xpath).unwrap();
-                expr.add_variable("x", XPathNodeSet::default().into());
+                expr.add_variable(None, "x", XPathNodeSet::default().into());
                 let doc = Document::new();
                 let ret = expr.evaluate(doc).unwrap().as_boolean().unwrap();
                 assert!(ret == $f);

@@ -1788,7 +1788,7 @@ mod tests {
         expr.xslt_context()
             .fmts
             .insert(Default::default(), DecimalFormat::default());
-        expr.add_variable("empty", XPathNodeSet::default().into());
+        expr.add_variable(None, "empty", XPathNodeSet::default().into());
         let ret = expr.evaluate(Document::new()).unwrap();
         assert_eq!(ret.as_string().unwrap().as_ref(), "NaN");
     }

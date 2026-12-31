@@ -612,8 +612,18 @@ impl XPathExpression {
                 self.context.push_object(number.into());
             }
             XPathSyntaxTree::VariableReference(ref reference) => {
+                let (namespace_name, name) = if let Some((pre, loc)) = reference.split_once(':') {
+                    let namespace_name = self
+                        .context
+                        .namespaces
+                        .get(Some(pre))
+                        .ok_or(XPathError::UnresolvableVariableName)?;
+                    (Some(namespace_name), loc)
+                } else {
+                    (None, reference.as_ref())
+                };
                 self.context
-                    .push_object(self.context.variables.get(reference)?);
+                    .push_object(self.context.variables.get(namespace_name, name)?);
             }
         }
         Ok(())
@@ -646,8 +656,13 @@ impl XPathExpression {
     /// not QNames.  \
     /// However, since such variables are never referenced in a validly compiled XPath
     /// expression, this is merely a waste of resources and has no harmful effects.
-    pub fn add_variable(&mut self, name: &str, object: XPathObject) -> Option<XPathObject> {
-        self.context.variables.insert(name, object)
+    pub fn add_variable(
+        &mut self,
+        namespace_name: Option<&str>,
+        name: &str,
+        object: XPathObject,
+    ) -> Option<XPathObject> {
+        self.context.variables.insert(namespace_name, name, object)
     }
 
     /// Add a namespace binding.
@@ -1127,19 +1142,30 @@ impl std::ops::Index<usize> for XPathNodeSet {
 
 #[derive(Default, Clone)]
 struct VariableSet {
-    map: HashMap<Cow<'static, str>, XPathObject>,
+    map: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), XPathObject>,
 }
 
 impl VariableSet {
-    fn get(&self, name: &str) -> Result<XPathObject, XPathError> {
+    fn get(&self, namespace_name: Option<&str>, name: &str) -> Result<XPathObject, XPathError> {
         self.map
-            .get(name)
+            .get(&(namespace_name.map(From::from), Cow::Borrowed(name)))
             .cloned()
             .ok_or(XPathError::UnresolvableVariableName)
     }
 
-    fn insert(&mut self, name: &str, object: XPathObject) -> Option<XPathObject> {
-        self.map.insert(Cow::Owned(name.to_owned()), object)
+    fn insert(
+        &mut self,
+        namespace_name: Option<&str>,
+        name: &str,
+        object: XPathObject,
+    ) -> Option<XPathObject> {
+        self.map.insert(
+            (
+                namespace_name.map(ToOwned::to_owned).map(Cow::Owned),
+                Cow::Owned(name.to_owned()),
+            ),
+            object,
+        )
     }
 }
 
