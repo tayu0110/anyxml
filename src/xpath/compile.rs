@@ -290,7 +290,7 @@ pub(super) fn parse_node_test<'a>(xpath: &mut &[Token<'a>]) -> Result<NodeTest, 
 /// [8] Predicate       ::= '[' PredicateExpr ']'
 /// [9] PredicateExpr   ::= Expr
 /// ```
-pub(super) fn parse_predicate<'a>(
+fn parse_predicate<'a>(
     xpath: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
@@ -307,7 +307,7 @@ pub(super) fn parse_predicate<'a>(
 /// ```text
 /// [14] Expr ::= OrExpr
 /// ```
-fn parse_expr<'a>(
+pub(super) fn parse_expr<'a>(
     xpath: &mut &[Token<'a>],
     tree: &mut Vec<XPathSyntaxTree>,
 ) -> Result<usize, XPathCompileError> {
