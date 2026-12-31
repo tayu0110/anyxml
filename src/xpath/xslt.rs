@@ -777,19 +777,7 @@ impl XSLTPatternBranch {
             );
         }
         let mut children = node.first_child();
-        while let Some(child) = children {
-            if !matches!(child.node_type(), NodeType::DocumentType)
-                && let Some(first) = child.first_child()
-            {
-                children = Some(first);
-            } else if let Some(next) = child.next_sibling() {
-                children = Some(next);
-            } else {
-                children = child
-                    .parent_node()
-                    .filter(|p| !node.is_same_node(p))
-                    .and_then(|p| p.next_sibling());
-            }
+        while let Some(mut child) = children {
             if self.is_match(child.clone(), context) {
                 ret.push(child.clone());
             }
@@ -799,6 +787,23 @@ impl XSLTPatternBranch {
                         .map(Node::<dyn NodeSpec>::from)
                         .filter(|att| self.is_match(att.clone(), context)),
                 );
+            }
+
+            if !matches!(child.node_type(), NodeType::DocumentType)
+                && let Some(first) = child.first_child()
+            {
+                children = Some(first);
+            } else if let Some(next) = child.next_sibling() {
+                children = Some(next);
+            } else {
+                children = None;
+                while let Some(par) = child.parent_node().filter(|p| !node.is_same_node(p)) {
+                    if let Some(next) = par.next_sibling() {
+                        children = Some(next);
+                        break;
+                    }
+                    child = par.into();
+                }
             }
         }
         ret
@@ -1813,6 +1818,30 @@ mod tests {
                 .as_boolean()
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn key_function_tests() {
+        const XML: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/position/position05.xml"
+        ));
+
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(XML, None).unwrap();
+
+        let doc = reader.handler.document.clone();
+        let mut expr = compile("key('k','true')[position()=4]/num").unwrap();
+        expr.xslt_context().keys.insert(
+            (None, "k".into()),
+            KeyDef {
+                r#match: "a".into(),
+                r#use: "@test".into(),
+            },
+        );
+        assert_eq!(&*expr.evaluate(doc).unwrap().as_string().unwrap(), "4");
     }
 
     #[test]
