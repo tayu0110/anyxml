@@ -603,7 +603,7 @@ struct XSLTPatternBranch {
 }
 
 impl XSLTPatternBranch {
-    fn is_match(&mut self, node: Node<dyn NodeSpec>, context: &mut XPathContext) -> bool {
+    fn is_match(&mut self, node: Node<dyn NodeSpec>, context: &mut Box<XPathContext>) -> bool {
         let mut now = Some(node.clone());
         let mut state = vec![self.steps.len() - 1];
         while let Some(node) = now {
@@ -766,7 +766,7 @@ impl XSLTPatternBranch {
     fn match_decendants(
         &mut self,
         node: Node<dyn NodeSpec>,
-        context: &mut XPathContext,
+        context: &mut Box<XPathContext>,
     ) -> Vec<Node<dyn NodeSpec>> {
         let mut ret = vec![];
         if let Some(elem) = node.as_element() {

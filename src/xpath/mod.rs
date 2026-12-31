@@ -226,12 +226,12 @@ pub fn evaluate_reader<'a>(
 pub struct XPathExpression {
     root: usize,
     tree: Vec<XPathSyntaxTree>,
-    context: XPathContext,
+    context: Box<XPathContext>,
 }
 
 impl XPathExpression {
     fn from_syntax_tree(root: usize, tree: Vec<XPathSyntaxTree>) -> Self {
-        let mut context = XPathContext::default();
+        let mut context = Box::new(XPathContext::default());
         assert_eq!(context.size, 1);
         assert_eq!(context.position, 1);
         register_xslt_functions(&mut context.functions);
