@@ -2,18 +2,19 @@
 //! [Chapter 12 of XSLT 1.0](https://www.w3.org/TR/xslt-10/#add-func)
 //! and [Chapter 15 of XSLT 1.0](https://www.w3.org/TR/xslt-10/#fallback).
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap};
 
 use crate::{
     XMLVersion,
     error::XMLError,
     sax::{ParserConfig, XMLReader},
-    tree::{Document, Node, TreeBuildHandler, node::NodeSpec},
+    tree::{Document, Node, NodeType, TreeBuildHandler, node::NodeSpec},
     uri::URIString,
     xpath::{
         Axis, FunctionLibrary, NodeTest, XPathCompileError, XPathContext, XPathError,
-        XPathExpression, XPathNodeSet, XPathObject, XPathSyntaxTree, compile, parse_literal,
-        parse_node_test, parse_predicate, skip_whitespaces,
+        XPathExpression, XPathNodeSet, XPathObject, compile, parse_expr, parse_node_test,
+        register_exslt_functions,
+        tokenize::{Token, tokenize},
     },
 };
 
@@ -268,7 +269,7 @@ fn key(context: &mut XPathContext, num_args: usize) -> Result<XPathObject, XPath
     } else {
         let mut r#match = compile_pattern(&key.r#match)?;
         let mut r#use = compile(&key.r#use)?;
-        let matches = r#match.evaluate(document.clone())?.as_nodeset()?;
+        let matches = r#match.match_decendants(document.clone().into());
         let mut cache: HashMap<String, Vec<Node<dyn NodeSpec>>> = HashMap::new();
         for x in matches {
             let u = r#use.evaluate(x.clone())?;
@@ -544,326 +545,587 @@ fn function_available(
     Ok(ret.into())
 }
 
+pub struct XSLTPattern {
+    context: Box<XPathContext>,
+    branches: Vec<XSLTPatternBranch>,
+}
+
+impl XSLTPattern {
+    /// Add a namespace binding.
+    ///
+    /// If the prefix is empty or not an NCName, return [`Err`].
+    pub fn add_namespace(&mut self, prefix: &str, namespace_name: &str) -> Result<(), XPathError> {
+        self.context.namespaces.insert(prefix, namespace_name)
+    }
+
+    /// Get the mutable XSLT context.
+    pub fn xslt_context(&mut self) -> &mut XSLTContext {
+        &mut self.context.xslt
+    }
+
+    /// Check whether `node` matches to this pattern.
+    pub fn is_match(&mut self, node: Node<dyn NodeSpec>) -> bool {
+        self.branches
+            .iter_mut()
+            .any(|branch| branch.is_match(node.clone(), &mut self.context))
+    }
+
+    /// Collect the descendants of the `node` that match the pattern.
+    pub fn match_decendants(&mut self, node: Node<dyn NodeSpec>) -> Vec<Node<dyn NodeSpec>> {
+        let mut ret = vec![];
+        for branch in &mut self.branches {
+            ret.extend(branch.match_decendants(node.clone(), &mut self.context));
+        }
+        ret.sort_unstable_by_key(|node| node.generate_id());
+        ret.dedup_by_key(|node| node.generate_id());
+        ret
+    }
+
+    /// Calculates the default priority from a pattern.
+    ///
+    /// If `node` does not match the pattern, it returns [`None`].  \
+    /// If it matches the pattern, it calculates the default priority for each
+    /// matching branch of the pattern separated by "|" and returns the maximum value.
+    pub fn compute_priority(&mut self, node: Node<dyn NodeSpec>) -> Option<f64> {
+        let mut ret = None;
+        for branch in &mut self.branches {
+            if branch.is_match(node.clone(), &mut self.context) {
+                let ret = ret.get_or_insert(f64::MIN);
+                *ret = branch.compute_priority().max(*ret);
+            }
+        }
+        ret
+    }
+}
+
+struct XSLTPatternBranch {
+    steps: Vec<PatternStep>,
+}
+
+impl XSLTPatternBranch {
+    fn is_match(&mut self, node: Node<dyn NodeSpec>, context: &mut Box<XPathContext>) -> bool {
+        let mut now = Some(node.clone());
+        let mut state = vec![self.steps.len() - 1];
+        while let Some(node) = now {
+            if matches!(node.node_type(), NodeType::EntityReference) {
+                now = node.parent_node().map(From::from);
+                continue;
+            }
+            let mut new_state = vec![];
+            for state in state {
+                match self.steps[state] {
+                    PatternStep::Root => {
+                        if matches!(node.node_type(), NodeType::Document) {
+                            return true;
+                        }
+                    }
+                    PatternStep::Test {
+                        ref axis,
+                        ref node_test,
+                        ref mut predicate,
+                    } => {
+                        let principal = match axis {
+                            Axis::DescendantOrSelf => {
+                                // Since `descendant-or-self` never appears anywhere other than `//`,
+                                // it is possible to be safely assume that `node_test` is always a
+                                // `Node` and `predicate` is always empty.
+                                assert!(matches!(node_test, NodeTest::Node));
+                                assert!(predicate.is_empty());
+                                if matches!(
+                                    node.node_type(),
+                                    NodeType::Attribute | NodeType::Namespace
+                                ) {
+                                    continue;
+                                }
+                                new_state.push(state);
+                                new_state.push(state - 1);
+                                continue;
+                            }
+                            Axis::Attribute => {
+                                if !matches!(node.node_type(), NodeType::Attribute) {
+                                    continue;
+                                }
+                                NodeType::Attribute
+                            }
+                            Axis::Child => {
+                                if matches!(
+                                    node.node_type(),
+                                    NodeType::Attribute | NodeType::Namespace
+                                ) {
+                                    continue;
+                                }
+                                NodeType::Element
+                            }
+                            _ => unreachable!("axis: {axis:?}"),
+                        };
+                        if !node_test.match_node(&node, principal, &context.namespaces) {
+                            continue;
+                        }
+                        if predicate.is_empty() {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                            continue;
+                        }
+
+                        let mut nodeset = match principal {
+                            NodeType::Attribute => {
+                                if let Some(att) = node.as_attribute()
+                                    && let Some(elem) = att.owner_element()
+                                {
+                                    elem.attributes()
+                                        .filter(|att| {
+                                            node_test.match_attribute(
+                                                att,
+                                                true,
+                                                &context.namespaces,
+                                            )
+                                        })
+                                        .map(Node::<dyn NodeSpec>::from)
+                                        .collect::<Vec<_>>()
+                                } else {
+                                    continue;
+                                }
+                            }
+                            NodeType::Element => collect_sibling(node.clone(), |node| {
+                                node_test.match_node(&node, principal, &context.namespaces)
+                            }),
+                            _ => unreachable!(),
+                        };
+
+                        for expr in predicate {
+                            if nodeset.is_empty() {
+                                break;
+                            }
+                            expr.context = std::mem::take(context);
+                            let mut new_nodeset = vec![];
+                            let size = nodeset.len().try_into().unwrap();
+                            for (i, node) in nodeset.into_iter().enumerate() {
+                                let pos = (i + 1).try_into().unwrap();
+                                expr.set_context_position_and_size(pos, size).unwrap();
+                                let ret = match expr.evaluate(node.clone()) {
+                                    Ok(XPathObject::Number(ret)) => ret == pos.get() as f64,
+                                    Ok(obj) => obj.as_boolean().is_ok_and(|f| f),
+                                    Err(_) => false,
+                                };
+                                if ret {
+                                    new_nodeset.push(node);
+                                }
+                            }
+                            nodeset = new_nodeset;
+                            *context = std::mem::take(&mut expr.context);
+                        }
+                        if nodeset.iter().any(|n| node.is_same_node(n)) {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                        }
+                    }
+                    PatternStep::Id { ref id } => {
+                        if let Some(elem) = node.as_element()
+                            && elem
+                                .attributes()
+                                .any(|att| att.is_id() && att.value().as_str() == id.as_ref())
+                        {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                        }
+                    }
+                    PatternStep::Key {
+                        key: ref k,
+                        ref value,
+                    } => {
+                        context.push_object(k.clone().into());
+                        context.push_object(value.clone().into());
+                        if let Ok(XPathObject::NodeSet(ret)) = key(context, 2)
+                            && ret.contains(node.clone())
+                        {
+                            if state == 0 {
+                                return true;
+                            }
+                            new_state.push(state - 1);
+                        }
+                    }
+                };
+            }
+            if new_state.is_empty() {
+                return false;
+            }
+            new_state.sort_unstable();
+            new_state.dedup();
+            state = new_state;
+            now = node.parent_node().map(From::from);
+        }
+        false
+    }
+
+    fn match_decendants(
+        &mut self,
+        node: Node<dyn NodeSpec>,
+        context: &mut Box<XPathContext>,
+    ) -> Vec<Node<dyn NodeSpec>> {
+        let mut ret = vec![];
+        if let Some(elem) = node.as_element() {
+            ret.extend(
+                elem.attributes()
+                    .map(Node::<dyn NodeSpec>::from)
+                    .filter(|att| self.is_match(att.clone(), context)),
+            );
+        }
+        let mut children = node.first_child();
+        while let Some(mut child) = children {
+            if self.is_match(child.clone(), context) {
+                ret.push(child.clone());
+            }
+            if let Some(elem) = child.as_element() {
+                ret.extend(
+                    elem.attributes()
+                        .map(Node::<dyn NodeSpec>::from)
+                        .filter(|att| self.is_match(att.clone(), context)),
+                );
+            }
+
+            if !matches!(child.node_type(), NodeType::DocumentType)
+                && let Some(first) = child.first_child()
+            {
+                children = Some(first);
+            } else if let Some(next) = child.next_sibling() {
+                children = Some(next);
+            } else {
+                children = None;
+                while let Some(par) = child.parent_node().filter(|p| !node.is_same_node(p)) {
+                    if let Some(next) = par.next_sibling() {
+                        children = Some(next);
+                        break;
+                    }
+                    child = par.into();
+                }
+            }
+        }
+        ret
+    }
+
+    fn compute_priority(&self) -> f64 {
+        if self.steps.len() != 1 {
+            return 0.5;
+        }
+        match &self.steps[0] {
+            PatternStep::Test {
+                axis, node_test, ..
+            } => {
+                if !matches!(axis, Axis::Child | Axis::Attribute) {
+                    0.5
+                } else {
+                    match node_test {
+                        NodeTest::QName(_) | NodeTest::ProcessingInstruction(Some(_)) => 0.0,
+                        NodeTest::AnyLocalName(_) => -0.25,
+                        _ => -0.5,
+                    }
+                }
+            }
+            _ => 0.5,
+        }
+    }
+}
+
+fn collect_sibling(
+    node: Node<dyn NodeSpec>,
+    pred: impl Fn(Node<dyn NodeSpec>) -> bool,
+) -> Vec<Node<dyn NodeSpec>> {
+    let mut ret = vec![node.clone()];
+    let mut prev = node.previous_sibling();
+    let mut depth = 0;
+    while let Some(n) = prev {
+        if pred(n.clone()) {
+            ret.push(n.clone());
+        }
+        if matches!(n.node_type(), NodeType::EntityReference)
+            && let Some(last) = n.last_child()
+        {
+            depth += 1;
+            prev = Some(last);
+        } else if let Some(p) = n.previous_sibling() {
+            prev = Some(p);
+        } else if depth > 0
+            && let Some(p) = n.parent_node()
+        {
+            depth -= 1;
+            prev = p.previous_sibling();
+        } else {
+            break;
+        }
+    }
+    assert_eq!(depth, 0);
+    ret.reverse();
+
+    let mut next = node.next_sibling();
+    while let Some(n) = next {
+        if pred(n.clone()) {
+            ret.push(n.clone());
+        }
+        if matches!(n.node_type(), NodeType::EntityReference)
+            && let Some(first) = n.first_child()
+        {
+            depth += 1;
+            next = Some(first);
+        } else if let Some(n) = n.next_sibling() {
+            next = Some(n);
+        } else if depth > 0
+            && let Some(p) = n.parent_node()
+        {
+            depth -= 1;
+            next = p.next_sibling();
+        } else {
+            break;
+        }
+    }
+
+    ret
+}
+
+enum PatternStep {
+    Root,
+    Test {
+        axis: Axis,
+        node_test: NodeTest,
+        predicate: Vec<XPathExpression>,
+    },
+    Id {
+        id: Box<str>,
+    },
+    Key {
+        key: Box<str>,
+        value: Box<str>,
+    },
+}
+
 /// Compile `pattern` as a XSLT pattern.
 ///
 /// This function compiles a pattern according to the XSLT 1.0 specification and, if successful,
 /// returns the compiled pattern. Since patterns are a subset of XPath expressions, the return
-/// value is an [`XPathExpression`].
+/// value is an [`XSLTPattern`].
 ///
 /// # Reference
 /// - [5.2 Patterns](https://www.w3.org/TR/xslt-10/#patterns)
-pub fn compile_pattern(mut pattern: &str) -> Result<XPathExpression, XPathCompileError> {
-    let mut tree = vec![];
-    let root = parse_pattern(&mut pattern, &mut tree)?;
-    skip_whitespaces(&mut pattern);
-    if !pattern.is_empty() {
+pub fn compile_pattern(pattern: &str) -> Result<XSLTPattern, XPathCompileError> {
+    let token = tokenize(pattern)?;
+    let mut token = token.as_slice();
+    let mut branches = vec![];
+    parse_pattern(&mut token, &mut branches)?;
+    if !token.is_empty() {
         return Err(XPathCompileError::ExpressionNotTerminated);
     }
 
     let mut context = XPathContext::default();
     register_xslt_functions(&mut context.functions);
-    Ok(XPathExpression {
-        root,
-        tree,
-        context,
+    register_exslt_functions(&mut context.functions);
+    Ok(XSLTPattern {
+        context: Box::new(context),
+        branches,
     })
 }
 
 /// [Pattern](https://www.w3.org/TR/xslt-10/#NT-Pattern)
-fn parse_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-) -> Result<usize, XPathCompileError> {
-    let mut left = parse_location_path_pattern(pattern, tree)?;
-    skip_whitespaces(pattern);
-    while let Some(pat) = pattern.strip_prefix('|') {
+fn parse_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    branches: &mut Vec<XSLTPatternBranch>,
+) -> Result<(), XPathCompileError> {
+    parse_location_path_pattern(pattern, branches)?;
+    while let Some(pat) = pattern.strip_prefix(&[Token::Union]) {
         *pattern = pat;
-        let right = parse_location_path_pattern(pattern, tree)?;
-        let new = XPathSyntaxTree::Union(left, right);
-        left = tree.len();
-        tree.push(new);
-        skip_whitespaces(pattern);
+        parse_location_path_pattern(pattern, branches)?;
     }
-    Ok(left)
+    Ok(())
 }
 
 /// [LocationPathPattern](https://www.w3.org/TR/xslt-10/#NT-LocationPathPattern)
-fn parse_location_path_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    if pattern.starts_with('/') {
-        parse_absolute_location_path_pattern(pattern, tree)
-    } else if pattern.starts_with("id") || pattern.starts_with("key") {
-        parse_id_key_pattern(pattern, tree)
+fn parse_location_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    branches: &mut Vec<XSLTPatternBranch>,
+) -> Result<(), XPathCompileError> {
+    let mut steps = vec![];
+    if matches!(pattern, [Token::Slash | Token::DoubleSlash, ..]) {
+        parse_absolute_location_path_pattern(pattern, &mut steps)?;
+    } else if matches!(pattern, [Token::FunctionName(_), ..]) {
+        parse_id_key_pattern(pattern, &mut steps)?;
     } else {
-        parse_relative_path_pattern(pattern, tree, true)
+        parse_relative_path_pattern(pattern, &mut steps)?;
     }
+    branches.push(XSLTPatternBranch { steps });
+    Ok(())
 }
-fn parse_absolute_location_path_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    *pattern = pattern
-        .strip_prefix('/')
-        .ok_or(XPathCompileError::InvalidAbsoluteLocationPath)?;
-    let root = tree.len();
-    tree.push(XPathSyntaxTree::LocationPathRoot);
+fn parse_absolute_location_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    steps: &mut Vec<PatternStep>,
+) -> Result<(), XPathCompileError> {
+    steps.push(PatternStep::Root);
 
-    if let Some(rem) = pattern.strip_prefix('/') {
+    if let Some(rem) = pattern.strip_prefix(&[Token::Slash]) {
+        *pattern = rem;
+    } else if let Some(rem) = pattern.strip_prefix(&[Token::DoubleSlash]) {
         // '//' is equal to '/descendant-or-self::node()'
 
         *pattern = rem;
 
-        let right = tree.len();
-        tree.push(XPathSyntaxTree::Step {
-            first: false,
+        steps.push(PatternStep::Test {
             axis: Axis::DescendantOrSelf,
-            node_test: Arc::new(NodeTest::Node),
-            predicate: usize::MAX,
+            node_test: NodeTest::Node,
+            predicate: vec![],
         });
 
-        let left = tree.len();
-        tree.push(XPathSyntaxTree::Slash(root, right));
-
-        let right = parse_relative_path_pattern(pattern, tree, false)?;
-        let new = XPathSyntaxTree::Slash(left, right);
-        let ret = tree.len();
-        tree.push(new);
-        return Ok(ret);
+        parse_relative_path_pattern(pattern, steps)?;
+        return Ok(());
+    } else {
+        return Err(XPathCompileError::UnknownError);
     }
 
     // RelativeLocationPath may not appear, so we need to check if RelativeLocationPath starts.
     // RelativeLocationPath starts with Step,
     // and Step starts with AxisSpecifier, NodeTest or AbbreviatedStep ('.', '..').
 
-    skip_whitespaces(pattern);
-    if pattern.starts_with(|c: char| {
-        // '*'              : NameTest
-        // '@'              : AbbreviatedAxisSpecifier
-        // NameStartChar    : NameTest, AxisName
-        matches!(c, '*' | '@') || (c != ':' && XMLVersion::default().is_name_start_char(c))
-    }) {
-        let right = parse_relative_path_pattern(pattern, tree, false)?;
-        let new = XPathSyntaxTree::Slash(root, right);
-        let ret = tree.len();
-        tree.push(new);
-        return Ok(ret);
+    if !pattern.is_empty()
+        && matches!(
+            pattern[0],
+            Token::Dot
+                | Token::DoubleDots
+                | Token::At
+                | Token::AxisName(_)
+                | Token::AnyName
+                | Token::AnyLocalName(_)
+                | Token::QName(_)
+                | Token::NodeType(_)
+        )
+    {
+        parse_relative_path_pattern(pattern, steps)?;
     }
 
-    Ok(root)
+    Ok(())
 }
 
 /// [IdKeyPattern](https://www.w3.org/TR/xslt-10/#NT-IdKeyPattern)
-fn parse_id_key_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    let node = if let Some(pat) = pattern.strip_prefix("id") {
-        *pattern = pat;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix('(') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        let arg = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(')') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        XPathSyntaxTree::FunctionCall {
-            name: "id".into(),
-            arguments: vec![arg],
+fn parse_id_key_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    steps: &mut Vec<PatternStep>,
+) -> Result<(), XPathCompileError> {
+    match **pattern {
+        [
+            Token::FunctionName("id"),
+            Token::OpenParenthesis,
+            Token::Literal(lit),
+            Token::CloseParenthesis,
+            ..,
+        ] => {
+            *pattern = &pattern[4..];
+            steps.push(PatternStep::Id { id: lit.into() });
         }
-    } else if let Some(pat) = pattern.strip_prefix("key") {
-        *pattern = pat;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix('(') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        let left = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(',') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        let right = parse_literal(pattern, tree)?;
-        skip_whitespaces(pattern);
-        let Some(pat) = pattern.strip_prefix(')') else {
-            return Err(XPathCompileError::InvalidFunctionCall);
-        };
-        *pattern = pat;
-        XPathSyntaxTree::FunctionCall {
-            name: "key".into(),
-            arguments: vec![left, right],
+        [
+            Token::FunctionName("key"),
+            Token::OpenParenthesis,
+            Token::Literal(lit0),
+            Token::Comma,
+            Token::Literal(lit1),
+            Token::CloseParenthesis,
+            ..,
+        ] => {
+            *pattern = &pattern[6..];
+            steps.push(PatternStep::Key {
+                key: lit0.into(),
+                value: lit1.into(),
+            });
         }
-    } else {
-        return Err(XPathCompileError::InvalidFunctionName);
-    };
+        _ => {
+            return Err(XPathCompileError::InvalidFunctionCall);
+        }
+    }
 
-    let mut left = tree.len();
-    tree.push(node);
-
-    let node = if let Some(pat) = pattern.strip_prefix("//") {
+    if let Some(pat) = pattern.strip_prefix(&[Token::DoubleSlash]) {
         // '//' is equal to '/descendant-or-self::node()'
 
         *pattern = pat;
-        let right = tree.len();
-        tree.push(XPathSyntaxTree::Step {
-            first: false,
+        steps.push(PatternStep::Test {
             axis: Axis::DescendantOrSelf,
-            node_test: Arc::new(NodeTest::Node),
-            predicate: usize::MAX,
+            node_test: NodeTest::Node,
+            predicate: vec![],
         });
-        let new = XPathSyntaxTree::Slash(left, right);
-        left = tree.len();
-        tree.push(new);
-        let right = parse_step_pattern(pattern, tree, false)?;
-        XPathSyntaxTree::Slash(left, right)
-    } else if let Some(pat) = pattern.strip_prefix('/') {
+        parse_step_pattern(pattern, steps)?;
+    } else if let Some(pat) = pattern.strip_prefix(&[Token::Slash]) {
         *pattern = pat;
-        let right = parse_step_pattern(pattern, tree, false)?;
-        XPathSyntaxTree::Slash(left, right)
-    } else {
-        return Ok(left);
-    };
-
-    let ret = tree.len();
-    tree.push(node);
-    Ok(ret)
+        parse_step_pattern(pattern, steps)?;
+    }
+    Ok(())
 }
 
 /// [RelativePathPattern](https://www.w3.org/TR/xslt-10/#NT-RelativePathPattern)
-fn parse_relative_path_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-    is_first_step: bool,
-) -> Result<usize, XPathCompileError> {
-    let mut left = parse_step_pattern(pattern, tree, is_first_step)?;
-    skip_whitespaces(pattern);
-    while let Some(rem) = pattern.strip_prefix('/') {
-        let new = if let Some(rem) = rem.strip_prefix('/') {
+fn parse_relative_path_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    steps: &mut Vec<PatternStep>,
+) -> Result<(), XPathCompileError> {
+    parse_step_pattern(pattern, steps)?;
+    while let [tok @ (Token::Slash | Token::DoubleSlash), ..] = *pattern {
+        *pattern = &pattern[1..];
+        if matches!(tok, Token::DoubleSlash) {
             // '//' is equal to '/descendant-or-self::node()'
 
-            *pattern = rem;
-            let right = tree.len();
-            tree.push(XPathSyntaxTree::Step {
-                first: false,
+            steps.push(PatternStep::Test {
                 axis: Axis::DescendantOrSelf,
-                node_test: Arc::new(NodeTest::Node),
-                predicate: usize::MAX,
+                node_test: NodeTest::Node,
+                predicate: vec![],
             });
-            let new = XPathSyntaxTree::Slash(left, right);
-            left = tree.len();
-            tree.push(new);
-            let right = parse_step_pattern(pattern, tree, false)?;
-            XPathSyntaxTree::Slash(left, right)
+            parse_step_pattern(pattern, steps)?;
         } else {
-            *pattern = rem;
-            let right = parse_step_pattern(pattern, tree, false)?;
-            XPathSyntaxTree::Slash(left, right)
-        };
-        left = tree.len();
-        tree.push(new);
-        skip_whitespaces(pattern);
+            parse_step_pattern(pattern, steps)?;
+        }
     }
-    Ok(left)
+    Ok(())
 }
 
 /// [StepPattern](https://www.w3.org/TR/xslt-10/#NT-StepPattern)
-fn parse_step_pattern(
-    pattern: &mut &str,
-    tree: &mut Vec<XPathSyntaxTree>,
-    is_first_step: bool,
-) -> Result<usize, XPathCompileError> {
-    skip_whitespaces(pattern);
-    if let Some(rem) = pattern.strip_prefix('.') {
-        // AbbreviatedStep
-
-        let ret = tree.len();
-        if let Some(rem) = rem.strip_prefix('.') {
-            *pattern = rem;
-            tree.push(XPathSyntaxTree::Step {
-                first: is_first_step,
-                axis: Axis::Parent,
-                node_test: Arc::new(NodeTest::Node),
-                predicate: usize::MAX,
-            });
-        } else {
-            *pattern = rem;
-            tree.push(XPathSyntaxTree::Step {
-                first: is_first_step,
-                axis: Axis::SelfNode,
-                node_test: Arc::new(NodeTest::Node),
-                predicate: usize::MAX,
-            });
-        };
-        return Ok(ret);
-    }
-
-    // Step
-
+fn parse_step_pattern<'a>(
+    pattern: &mut &[Token<'a>],
+    steps: &mut Vec<PatternStep>,
+) -> Result<(), XPathCompileError> {
     let axis = parse_child_or_attribute_axis_specifier(pattern)?;
-    let node_test = parse_node_test(pattern, tree)?;
+    let node_test = parse_node_test(pattern)?;
 
-    let mut prev = tree.len();
-    let ret = prev;
-    tree.push(XPathSyntaxTree::Step {
-        first: is_first_step,
-        axis,
-        node_test: Arc::new(node_test),
-        predicate: usize::MAX,
-    });
-
-    skip_whitespaces(pattern);
-    while pattern.starts_with('[') {
-        let expression = parse_predicate(pattern, tree)?;
-        let new = XPathSyntaxTree::Predicate {
-            expression,
-            next: usize::MAX,
-        };
-        let nt = tree.len();
-        match &mut tree[prev] {
-            XPathSyntaxTree::Step { predicate, .. } => *predicate = nt,
-            XPathSyntaxTree::Predicate { next, .. } => *next = nt,
-            _ => {}
-        }
-        prev = nt;
-        tree.push(new);
-        skip_whitespaces(pattern);
+    let mut predicate = vec![];
+    while let Some(rem) = pattern.strip_prefix(&[Token::OpenBracket]) {
+        *pattern = rem;
+        let mut tree = vec![];
+        let root = parse_expr(pattern, &mut tree)?;
+        predicate.push(XPathExpression::from_syntax_tree(root, tree));
+        *pattern = pattern
+            .strip_prefix(&[Token::CloseBracket])
+            .ok_or(XPathCompileError::InvalidPredicate)?;
     }
-    Ok(ret)
+    steps.push(PatternStep::Test {
+        axis,
+        node_test,
+        predicate,
+    });
+    Ok(())
 }
 
 /// [ChildOrAttributeAxisSpecifier](https://www.w3.org/TR/xslt-10/#NT-ChildOrAttributeAxisSpecifier)
-fn parse_child_or_attribute_axis_specifier(pattern: &mut &str) -> Result<Axis, XPathCompileError> {
-    skip_whitespaces(pattern);
-    let (mut rem, axis) = if let Some(rem) = pattern.strip_prefix('@') {
-        *pattern = rem;
-        return Ok(Axis::Attribute);
-    } else if let Some(rem) = pattern.strip_prefix("attribute") {
-        (rem, Axis::Attribute)
-    } else if let Some(rem) = pattern.strip_prefix("child") {
-        (rem, Axis::Child)
-    } else {
-        return Ok(Axis::Child);
-    };
-
-    skip_whitespaces(&mut rem);
-    if let Some(rem) = rem.strip_prefix("::") {
-        // Only when `::` follows an AxisName is it considered a match
-        // for that specific AxisName.
-        *pattern = rem;
-        Ok(axis)
-    } else {
-        // If it is not a specific AxisName, `child` is considered omitted
-        // (i.e., it is considered to match an AbbreviatedAxisSpecifier).
-        Ok(Axis::Child)
+fn parse_child_or_attribute_axis_specifier<'a>(
+    pattern: &mut &[Token<'a>],
+) -> Result<Axis, XPathCompileError> {
+    match **pattern {
+        [Token::AxisName(axis), Token::DoubleColon, ..] => {
+            if !matches!(axis, Axis::Attribute | Axis::Child) {
+                return Err(XPathCompileError::InvalidNodeTest);
+            }
+            *pattern = &pattern[2..];
+            Ok(axis)
+        }
+        [Token::At, ..] => {
+            *pattern = &pattern[1..];
+            Ok(Axis::Attribute)
+        }
+        _ => Ok(Axis::Child),
     }
 }
 
@@ -1531,7 +1793,7 @@ mod tests {
         expr.xslt_context()
             .fmts
             .insert(Default::default(), DecimalFormat::default());
-        expr.add_variable("empty", XPathNodeSet::default().into());
+        expr.add_variable(None, "empty", XPathNodeSet::default().into());
         let ret = expr.evaluate(Document::new()).unwrap();
         assert_eq!(ret.as_string().unwrap().as_ref(), "NaN");
     }
@@ -1559,6 +1821,30 @@ mod tests {
     }
 
     #[test]
+    fn key_function_tests() {
+        const XML: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/XSLT-testsuite-04/TESTS/Xalan_Conformance_Tests/position/position05.xml"
+        ));
+
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(XML, None).unwrap();
+
+        let doc = reader.handler.document.clone();
+        let mut expr = compile("key('k','true')[position()=4]/num").unwrap();
+        expr.xslt_context().keys.insert(
+            (None, "k".into()),
+            KeyDef {
+                r#match: "a".into(),
+                r#use: "@test".into(),
+            },
+        );
+        assert_eq!(&*expr.evaluate(doc).unwrap().as_string().unwrap(), "4");
+    }
+
+    #[test]
     fn parse_pattern_tests() {
         // [5.2 Patterns](https://www.w3.org/TR/xslt-10/#patterns)
         compile_pattern("para").unwrap();
@@ -1579,5 +1865,77 @@ mod tests {
         compile_pattern("div[@class=\"appendix\"]//p").unwrap();
         compile_pattern("@class").unwrap();
         compile_pattern("@*").unwrap();
+    }
+
+    #[test]
+    fn pattern_matching_tests() {
+        const XML: &str = r#"<doc><?pi-a?>
+            <title>Document Title</title>
+            <chapter>
+                <title>Chapter Title</title>
+                <section>
+                    <title>Section Title</title>
+                    <para>This is a test.</para>
+                    <note>This is a note.</note>
+                </section>
+                <section>
+                    <title><?pi-b?>Another Section Title</title>
+                    <para>This is <emph>another</emph> test.</para>
+                    <note>This is another note.</note>
+                </section>
+            </chapter>
+            <appendix xml:id="W11" class="hoge">
+                <olist>
+                    <item>appendix A</item>
+                    <item>appendix B</item>
+                </olist>
+                <section>
+                    <para>This is an appendix note.</para>
+                    <para>This ia another appendix note.</para>
+                </section>
+            </appendix>
+        </doc>"#;
+        let mut reader = XMLReader::builder()
+            .set_handler(TreeBuildHandler::default())
+            .build();
+        reader.parse_str(XML, None).unwrap();
+        let doc = reader.handler.document;
+        let node = Node::<dyn NodeSpec>::from(doc);
+
+        let mut p = compile_pattern("para").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 4);
+        let mut p = compile_pattern("*").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 20);
+        let mut p = compile_pattern("chapter|appendix").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("olist/item").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("appendix//para").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("/").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 0);
+        assert!(p.is_match(node.clone()));
+        let mut p = compile_pattern("text()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 39);
+        let mut p = compile_pattern("processing-instruction()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("node()").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 61);
+        let mut p = compile_pattern("id(\"W11\")").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("para[1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 3);
+        let mut p = compile_pattern("*[position()=1 and self::para]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("para[last()=1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
+        let mut p = compile_pattern("items/item[position()>1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 0);
+        let mut p = compile_pattern("item[position() mod 2 = 1]").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("@class").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 1);
+        let mut p = compile_pattern("@*").unwrap();
+        assert_eq!(p.match_decendants(node.clone()).len(), 2);
     }
 }

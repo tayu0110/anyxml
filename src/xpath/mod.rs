@@ -58,13 +58,16 @@ mod exslt;
 mod function;
 mod ops;
 mod step;
+mod tokenize;
 mod xslt;
 
 use std::{borrow::Cow, collections::HashMap, io::Read, num::NonZeroUsize, sync::Arc};
 
 pub use compile::*;
 pub use exslt::*;
-pub use xslt::{DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, compile_pattern};
+pub use xslt::{
+    DecimalFormat, KeyCache, KeyDef, XML_XSLT_NAMESPACE, XSLTContext, XSLTPattern, compile_pattern,
+};
 
 use crate::{
     XML_NS_NAMESPACE, XML_XML_NAMESPACE, XMLVersion,
@@ -76,7 +79,7 @@ use crate::{
         node::NodeSpec,
     },
     uri::URIStr,
-    xpath::{function::FunctionLibrary, step::location_step},
+    xpath::{function::FunctionLibrary, step::location_step, xslt::register_xslt_functions},
 };
 
 /// XPath error codes.
@@ -223,10 +226,23 @@ pub fn evaluate_reader<'a>(
 pub struct XPathExpression {
     root: usize,
     tree: Vec<XPathSyntaxTree>,
-    context: XPathContext,
+    context: Box<XPathContext>,
 }
 
 impl XPathExpression {
+    fn from_syntax_tree(root: usize, tree: Vec<XPathSyntaxTree>) -> Self {
+        let mut context = Box::new(XPathContext::default());
+        assert_eq!(context.size, 1);
+        assert_eq!(context.position, 1);
+        register_xslt_functions(&mut context.functions);
+        register_exslt_functions(&mut context.functions);
+        XPathExpression {
+            root,
+            tree,
+            context,
+        }
+    }
+
     /// Evaluate the precompiled XPath expression with `context_node` as the initial context node.
     ///
     /// If successfully executed, it returns an [`XPathObject`] representing the evaluation
@@ -592,17 +608,22 @@ impl XPathExpression {
             XPathSyntaxTree::Literal(ref literal) => {
                 self.context.push_object(literal.clone().into());
             }
-            XPathSyntaxTree::Number(ref number) => {
-                self.context.push_object(
-                    number
-                        .parse::<f64>()
-                        .map_err(|_| XPathError::WrongTypeConversion)?
-                        .into(),
-                );
+            XPathSyntaxTree::Number(number) => {
+                self.context.push_object(number.into());
             }
             XPathSyntaxTree::VariableReference(ref reference) => {
+                let (namespace_name, name) = if let Some((pre, loc)) = reference.split_once(':') {
+                    let namespace_name = self
+                        .context
+                        .namespaces
+                        .get(Some(pre))
+                        .ok_or(XPathError::UnresolvableVariableName)?;
+                    (Some(namespace_name), loc)
+                } else {
+                    (None, reference.as_ref())
+                };
                 self.context
-                    .push_object(self.context.variables.get(reference)?);
+                    .push_object(self.context.variables.get(namespace_name, name)?);
             }
         }
         Ok(())
@@ -635,8 +656,13 @@ impl XPathExpression {
     /// not QNames.  \
     /// However, since such variables are never referenced in a validly compiled XPath
     /// expression, this is merely a waste of resources and has no harmful effects.
-    pub fn add_variable(&mut self, name: &str, object: XPathObject) -> Option<XPathObject> {
-        self.context.variables.insert(name, object)
+    pub fn add_variable(
+        &mut self,
+        namespace_name: Option<&str>,
+        name: &str,
+        object: XPathObject,
+    ) -> Option<XPathObject> {
+        self.context.variables.insert(namespace_name, name, object)
     }
 
     /// Add a namespace binding.
@@ -707,7 +733,9 @@ impl XPathExpression {
 /// # Rerefence
 /// - [1 Introduction](https://www.w3.org/TR/1999/REC-xpath-19991116/#section-Introduction)
 ///
-/// > Expression evaluation occurs with respect to a context. XSLT and XPointer specify how the context is determined for XPath expressions used in XSLT and XPointer respectively. The context consists of:
+/// > Expression evaluation occurs with respect to a context. XSLT and XPointer specify how
+/// > the context is determined for XPath expressions used in XSLT and XPointer respectively.
+/// > The context consists of:
 /// >   - a node (the context node)
 /// >   - a pair of non-zero positive integers (the context position and the context size)
 /// >   - a set of variable bindings
@@ -757,7 +785,9 @@ impl Default for XPathContext {
 /// # Reference
 /// - [1 Introduction](https://www.w3.org/TR/1999/REC-xpath-19991116/#section-Introduction)
 ///
-/// > The primary syntactic construct in XPath is the expression. An expression matches the production Expr. An expression is evaluated to yield an object, which has one of the following four basic types:
+/// > The primary syntactic construct in XPath is the expression. An expression matches the
+/// > production Expr. An expression is evaluated to yield an object, which has one of the
+/// > following four basic types:
 /// >   - node-set (an unordered collection of nodes without duplicates)
 /// >   - boolean (true or false)
 /// >   - number (a floating-point number)
@@ -1112,19 +1142,30 @@ impl std::ops::Index<usize> for XPathNodeSet {
 
 #[derive(Default, Clone)]
 struct VariableSet {
-    map: HashMap<Cow<'static, str>, XPathObject>,
+    map: HashMap<(Option<Cow<'static, str>>, Cow<'static, str>), XPathObject>,
 }
 
 impl VariableSet {
-    fn get(&self, name: &str) -> Result<XPathObject, XPathError> {
+    fn get(&self, namespace_name: Option<&str>, name: &str) -> Result<XPathObject, XPathError> {
         self.map
-            .get(name)
+            .get(&(namespace_name.map(From::from), Cow::Borrowed(name)))
             .cloned()
             .ok_or(XPathError::UnresolvableVariableName)
     }
 
-    fn insert(&mut self, name: &str, object: XPathObject) -> Option<XPathObject> {
-        self.map.insert(Cow::Owned(name.to_owned()), object)
+    fn insert(
+        &mut self,
+        namespace_name: Option<&str>,
+        name: &str,
+        object: XPathObject,
+    ) -> Option<XPathObject> {
+        self.map.insert(
+            (
+                namespace_name.map(ToOwned::to_owned).map(Cow::Owned),
+                Cow::Owned(name.to_owned()),
+            ),
+            object,
+        )
     }
 }
 
@@ -1174,6 +1215,7 @@ pub enum XPathCompileError {
     InvalidPredicate,
     InvalidFunctionCall,
     InvalidFunctionName,
+    InvalidOperator,
     InvalidPrimaryExpr,
     InvalidLiteral,
     InvalidNumber,
@@ -1417,7 +1459,7 @@ enum XPathSyntaxTree {
     Remainder(usize, usize),
     Negation(usize),
     Literal(Box<str>),
-    Number(Box<str>),
+    Number(f64),
     VariableReference(Box<str>),
 }
 
