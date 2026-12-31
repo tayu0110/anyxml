@@ -570,6 +570,7 @@ impl XSLTPattern {
             .any(|branch| branch.is_match(node.clone(), &mut self.context))
     }
 
+    /// Collect the descendants of the `node` that match the pattern.
     pub fn match_decendants(&mut self, node: Node<dyn NodeSpec>) -> Vec<Node<dyn NodeSpec>> {
         let mut ret = vec![];
         for branch in &mut self.branches {
@@ -580,6 +581,11 @@ impl XSLTPattern {
         ret
     }
 
+    /// Calculates the default priority from a pattern.
+    ///
+    /// If `node` does not match the pattern, it returns [`None`].  \
+    /// If it matches the pattern, it calculates the default priority for each
+    /// matching branch of the pattern separated by "|" and returns the maximum value.
     pub fn compute_priority(&mut self, node: Node<dyn NodeSpec>) -> Option<f64> {
         let mut ret = None;
         for branch in &mut self.branches {
@@ -799,7 +805,25 @@ impl XSLTPatternBranch {
     }
 
     fn compute_priority(&self) -> f64 {
-        todo!()
+        if self.steps.len() != 1 {
+            return 0.5;
+        }
+        match &self.steps[0] {
+            PatternStep::Test {
+                axis, node_test, ..
+            } => {
+                if !matches!(axis, Axis::Child | Axis::Attribute) {
+                    0.5
+                } else {
+                    match node_test {
+                        NodeTest::QName(_) | NodeTest::ProcessingInstruction(Some(_)) => 0.0,
+                        NodeTest::AnyLocalName(_) => -0.25,
+                        _ => -0.5,
+                    }
+                }
+            }
+            _ => 0.5,
+        }
     }
 }
 
