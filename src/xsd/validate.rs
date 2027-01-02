@@ -22,6 +22,7 @@ pub struct ValidateHandler<'a, H: SAXHandler + ?Sized> {
     skip_depth: usize,
     pattern: Option<PatternId>,
     text: String,
+    pub last_error: Result<(), SAXParseError>,
 
     // grammar
     grammar: Grammar,
@@ -43,6 +44,7 @@ impl<'a, H: SAXHandler> ValidateHandler<'a, H> {
             skip_depth: 0,
             pattern: None,
             text: String::new(),
+            last_error: Ok(()),
             grammar: Grammar::default(),
             use_schema_location_hint: false,
             child,
@@ -82,23 +84,25 @@ impl<'a, H: SAXHandler + ?Sized> ValidateHandler<'a, H> {
                 Ok(hint) if hint.len() % 2 == 0 => {
                     for chunk in hint.chunks_exact(2) {
                         let hint = self.locator.system_id().resolve(&chunk[1]);
-                        match XSDSchema::parse_uri(&hint, None, Some(&mut self.child)) {
-                            Ok(schema) => self.schema.extend(schema.schema),
-                            Err(error) => {
-                                let msg = format!(
-                                    "The schema '{}' provided 'schemaLocation' cannot be parsed because '{}'.",
-                                    hint, error
-                                );
-                                self.error(SAXParseError {
-                                    error,
-                                    level: XMLErrorLevel::Error,
-                                    domain: XMLErrorDomain::XSDValid,
-                                    line: self.locator.line(),
-                                    column: self.locator.column(),
-                                    system_id: self.locator.system_id(),
-                                    public_id: self.locator.public_id(),
-                                    message: Cow::Owned(msg),
-                                });
+                        if !self.schema.contains(&hint) {
+                            match XSDSchema::parse_uri(&hint, None, Some(&mut self.child)) {
+                                Ok(schema) => self.schema.extend(schema.schema),
+                                Err(error) => {
+                                    let msg = format!(
+                                        "The schema '{}' provided 'schemaLocation' cannot be parsed because '{}'.",
+                                        hint, error
+                                    );
+                                    self.error(SAXParseError {
+                                        error,
+                                        level: XMLErrorLevel::Error,
+                                        domain: XMLErrorDomain::XSDValid,
+                                        line: self.locator.line(),
+                                        column: self.locator.column(),
+                                        system_id: self.locator.system_id(),
+                                        public_id: self.locator.public_id(),
+                                        message: Cow::Owned(msg),
+                                    });
+                                }
                             }
                         }
                     }
@@ -142,23 +146,25 @@ impl<'a, H: SAXHandler + ?Sized> ValidateHandler<'a, H> {
             match URIString::parse(hint) {
                 Ok(hint) => {
                     let hint = self.locator.system_id().resolve(&hint);
-                    match XSDSchema::parse_uri(&hint, None, Some(&mut self.child)) {
-                        Ok(schema) => self.schema.extend(schema.schema),
-                        Err(error) => {
-                            let msg = format!(
-                                "The schema '{}' provided 'noNamespaceSchemaLocation' cannot be parsed because '{}'.",
-                                hint, error
-                            );
-                            self.error(SAXParseError {
-                                error,
-                                level: XMLErrorLevel::Error,
-                                domain: XMLErrorDomain::XSDValid,
-                                line: self.locator.line(),
-                                column: self.locator.column(),
-                                system_id: self.locator.system_id(),
-                                public_id: self.locator.public_id(),
-                                message: Cow::Owned(msg),
-                            });
+                    if !self.schema.contains(&hint) {
+                        match XSDSchema::parse_uri(&hint, None, Some(&mut self.child)) {
+                            Ok(schema) => self.schema.extend(schema.schema),
+                            Err(error) => {
+                                let msg = format!(
+                                    "The schema '{}' provided 'noNamespaceSchemaLocation' cannot be parsed because '{}'.",
+                                    hint, error
+                                );
+                                self.error(SAXParseError {
+                                    error,
+                                    level: XMLErrorLevel::Error,
+                                    domain: XMLErrorDomain::XSDValid,
+                                    line: self.locator.line(),
+                                    column: self.locator.column(),
+                                    system_id: self.locator.system_id(),
+                                    public_id: self.locator.public_id(),
+                                    message: Cow::Owned(msg),
+                                });
+                            }
                         }
                     }
                 }
@@ -205,12 +211,21 @@ impl<H: SAXHandler + ?Sized> EntityResolver for ValidateHandler<'_, H> {
 
 impl<H: SAXHandler + ?Sized> ErrorHandler for ValidateHandler<'_, H> {
     fn fatal_error(&mut self, error: SAXParseError) {
+        if matches!(error.domain, XMLErrorDomain::XSDValid) {
+            self.last_error = Err(error.clone());
+        }
         self.child.fatal_error(error);
     }
     fn error(&mut self, error: SAXParseError) {
+        if matches!(error.domain, XMLErrorDomain::XSDValid) {
+            self.last_error = Err(error.clone());
+        }
         self.child.error(error);
     }
     fn warning(&mut self, error: SAXParseError) {
+        if matches!(error.domain, XMLErrorDomain::XSDValid) {
+            self.last_error = Err(error.clone());
+        }
         self.child.warning(error);
     }
 }
@@ -253,6 +268,32 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
                 .start_element(namespace_name, local_name, qname, atts);
             self.skip_depth = self.skip_depth.saturating_add(1);
             return;
+        }
+
+        if !self.text.is_empty() {
+            if let Some(pattern) = self.pattern {
+                match self
+                    .grammar
+                    .validate_text(pattern, &mut self.text, self.schema)
+                {
+                    Ok(next) => self.pattern = Some(next),
+                    Err(error) => {
+                        let msg = format!("validation failed because '{}'", error);
+                        self.error(SAXParseError {
+                            error,
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDValid,
+                            line: self.locator.line(),
+                            column: self.locator.column(),
+                            system_id: self.locator.system_id(),
+                            public_id: self.locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                    }
+                }
+            }
+            self.child.characters(&self.text);
+            self.text.clear();
         }
 
         let local_name = local_name.unwrap();
@@ -325,8 +366,33 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
             };
         }
 
+        let mut atts = atts.clone();
+        match self.grammar.validate_start_element(
+            namespace_name,
+            local_name,
+            &mut atts,
+            self.pattern,
+            self.schema,
+        ) {
+            Ok(next) => self.pattern = Some(next),
+            Err(error) => {
+                let msg = format!("validation failed because '{}'", error);
+                self.error(SAXParseError {
+                    error,
+                    level: XMLErrorLevel::Error,
+                    domain: XMLErrorDomain::XSDValid,
+                    line: self.locator.line(),
+                    column: self.locator.column(),
+                    system_id: self.locator.system_id(),
+                    public_id: self.locator.public_id(),
+                    message: Cow::Owned(msg),
+                });
+                self.skip_depth += 1;
+            }
+        }
+
         self.child
-            .start_element(namespace_name, Some(local_name), qname, atts);
+            .start_element(namespace_name, Some(local_name), qname, &atts);
     }
 
     fn end_element(&mut self, namespace_name: Option<&str>, local_name: Option<&str>, qname: &str) {
@@ -334,6 +400,32 @@ impl<H: SAXHandler + ?Sized> SAXHandler for ValidateHandler<'_, H> {
             self.child.end_element(namespace_name, local_name, qname);
             self.skip_depth -= 1;
             return;
+        }
+        if let Some(mut pattern) = self.pattern {
+            if !self.text.is_empty() {
+                match self
+                    .grammar
+                    .validate_text(pattern, &mut self.text, self.schema)
+                {
+                    Ok(next) => pattern = next,
+                    Err(error) => {
+                        let msg = format!("validation failed because '{}'", error);
+                        self.error(SAXParseError {
+                            error,
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDValid,
+                            line: self.locator.line(),
+                            column: self.locator.column(),
+                            system_id: self.locator.system_id(),
+                            public_id: self.locator.public_id(),
+                            message: Cow::Owned(msg),
+                        });
+                    }
+                }
+                self.child.characters(&self.text);
+                self.text.clear();
+            }
+            self.pattern = Some(self.grammar.validate_end_element(pattern));
         }
         self.child.end_element(namespace_name, local_name, qname);
     }

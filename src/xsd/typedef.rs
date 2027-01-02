@@ -788,9 +788,7 @@ impl SimpleTypeDefinition {
             // [cvc-pattern-valid]
             let mut valid = false;
             for pattern in &self.facets.pattern {
-                let regex =
-                    XSRegexp::compile(&pattern.value).map_err(|_| XSDError::CvcPatternValid)?;
-                if regex.is_match(&value.raw_value) {
+                if pattern.value.is_match(&value.raw_value) {
                     valid = true;
                     break;
                 }
@@ -887,7 +885,7 @@ pub(super) struct Length {
 
 #[derive(Debug, Clone)]
 pub(super) struct Pattern {
-    pub(super) value: String,
+    pub(super) value: Arc<XSRegexp>,
 }
 
 #[derive(Debug, Clone)]

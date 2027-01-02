@@ -106,6 +106,10 @@ impl Schema {
             self.notations.entry(key).or_insert(value);
         }
     }
+
+    pub(super) fn contains(&self, uri: &URIStr) -> bool {
+        self.merged_uris.contains(uri)
+    }
 }
 
 impl Default for Schema {
@@ -4265,26 +4269,30 @@ impl<H: SAXHandler> SAXHandler for XSDParseHandler<H> {
                     self.skip_depth += 1;
                     return;
                 };
-                if let Err(err) = XSRegexp::compile(regex) {
-                    self.holder.error(SAXParseError {
-                        error: XMLError::XSDError(XSDError::RegexpError(err)),
-                        level: XMLErrorLevel::Error,
-                        domain: XMLErrorDomain::XSDParser,
-                        line: self.locator.line(),
-                        column: self.locator.column(),
-                        system_id: self.locator.system_id(),
-                        public_id: self.locator.public_id(),
-                        message: Cow::Owned(format!(
-                            "'{regex}' is invalid regular expression because: {err}"
-                        )),
-                    });
-                    self.skip_depth += 1;
-                    return;
-                }
-                if let Some(st) = self.st_stack.last_mut() {
-                    st.facets.pattern.push(Pattern {
-                        value: regex.into(),
-                    });
+                match XSRegexp::compile(regex) {
+                    Ok(regex) => {
+                        if let Some(st) = self.st_stack.last_mut() {
+                            st.facets.pattern.push(Pattern {
+                                value: regex.into(),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        self.holder.error(SAXParseError {
+                            error: XMLError::XSDError(XSDError::RegexpError(err)),
+                            level: XMLErrorLevel::Error,
+                            domain: XMLErrorDomain::XSDParser,
+                            line: self.locator.line(),
+                            column: self.locator.column(),
+                            system_id: self.locator.system_id(),
+                            public_id: self.locator.public_id(),
+                            message: Cow::Owned(format!(
+                                "'{regex}' is invalid regular expression because: {err}"
+                            )),
+                        });
+                        self.skip_depth += 1;
+                        return;
+                    }
                 }
                 self.element_stack.push(SCHEMA_PATTERN_NAME);
             }

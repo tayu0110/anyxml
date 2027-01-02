@@ -45,7 +45,7 @@ impl std::error::Error for RegexpError {}
 
 #[derive(Debug)]
 pub struct XSRegexp {
-    fa: LazyLock<DFA<char>, Box<dyn Fn() -> DFA<char>>>,
+    fa: LazyLock<DFA<char>, Box<dyn Fn() -> DFA<char> + Send + Sync>>,
 }
 
 impl XSRegexp {

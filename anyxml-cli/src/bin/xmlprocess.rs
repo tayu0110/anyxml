@@ -16,6 +16,7 @@ use anyxml::{
     uri::{URIStr, URIString},
     xinclude::XIncludeProcessor,
     xpath::{XPathObject, evaluate_reader, evaluate_uri},
+    xsd::XSDSchema,
 };
 use clap::{ArgAction, Parser};
 
@@ -87,6 +88,8 @@ pub enum ValidationScheme {
     RNG,
     #[clap(name = "rnc")]
     RNC,
+    #[clap(name = "xsd")]
+    XSD,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -500,6 +503,33 @@ fn do_validate_command(
                 RelaxNGSchema::parse_compact_uri(schema_uri, None, None::<DefaultSAXHandler>)?
             };
             let validator = schema.new_validate_handler(DefaultSAXHandler);
+            let mut reader = XMLReader::builder().set_handler(validator).build();
+            if let Some(document) = document {
+                let uri = URIString::parse(document)?;
+                reader.parse_uri(uri, None)?;
+            } else {
+                let stdin = std::io::stdin();
+                let lock = stdin.lock();
+                reader.parse_reader(lock, None, None)?;
+            }
+
+            reader
+                .handler
+                .last_error
+                .inspect(|_| eprintln!("successfully validate a document."))
+                .inspect_err(|err| eprintln!("failed to validate a document because of '{err:?}'"))
+                .map_err(|e| e.error)?
+        }
+        ValidationScheme::XSD => {
+            let (mut schema, use_schema_location) = if let Some(schema) = schema {
+                let schema_uri = URIString::parse(schema)?;
+                let schema = XSDSchema::parse_uri(schema_uri, None, None::<DefaultSAXHandler>)?;
+                (schema, false)
+            } else {
+                (XSDSchema::default(), true)
+            };
+            let mut validator = schema.new_validate_handler(DefaultSAXHandler);
+            validator.use_schema_location_hint = use_schema_location;
             let mut reader = XMLReader::builder().set_handler(validator).build();
             if let Some(document) = document {
                 let uri = URIString::parse(document)?;

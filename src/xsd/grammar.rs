@@ -395,6 +395,9 @@ impl Grammar {
             .map(|decl| decl.ok_or(XSDError::CvcAttribute))
             .collect::<Result<Vec<_>, XSDError>>()?;
         for att in &mut *atts {
+            if att.is_nsdecl() {
+                continue;
+            }
             if att.namespace_name.as_deref() == Some(XML_SCHEMA_INSTANCE_NAMESPACE)
                 && matches!(
                     att.local_name.as_deref(),
@@ -577,11 +580,6 @@ impl Grammar {
                             while let Some(l) = particles.pop() {
                                 p = self.choice(l, p);
                             }
-                            let r = particles.pop()?;
-                            let mut p = self.choice(particles.pop()?, r);
-                            while let Some(l) = particles.pop() {
-                                p = self.choice(l, p);
-                            }
                             Some(self.repeat(pt.min_occurs, pt.max_occurs, p))
                         }
                         Compositor::Sequence => {
@@ -626,7 +624,7 @@ impl Grammar {
         }
     }
 
-    fn validate_end_element(&mut self, pattern: PatternId) -> PatternId {
+    pub(super) fn validate_end_element(&mut self, pattern: PatternId) -> PatternId {
         match self.patterns[pattern] {
             Pattern::Choice(l, r) => {
                 let l = self.validate_end_element(l);
@@ -644,7 +642,7 @@ impl Grammar {
         }
     }
 
-    fn validate_text(
+    pub(super) fn validate_text(
         &mut self,
         pattern: PatternId,
         text: &mut String,
